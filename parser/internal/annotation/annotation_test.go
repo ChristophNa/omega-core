@@ -70,6 +70,18 @@ func TestTargetValidation(t *testing.T) {
 		{annotation.Frame, annotation.TargetExpression, true},
 		{annotation.Frame, annotation.TargetFunction, true},
 
+		// Material: function declarations only
+		{annotation.Material, annotation.TargetFunction, false},
+		{annotation.Material, annotation.TargetAssignment, true},
+		{annotation.Material, annotation.TargetParameter, true},
+		{annotation.Material, annotation.TargetExpression, true},
+
+		// Finish: assignments and function declarations
+		{annotation.Finish, annotation.TargetAssignment, false},
+		{annotation.Finish, annotation.TargetFunction, false},
+		{annotation.Finish, annotation.TargetParameter, true},
+		{annotation.Finish, annotation.TargetExpression, true},
+
 		// Surface: recorded on a function declaration alone
 		{annotation.Surface, annotation.TargetFunction, false},
 		{annotation.Surface, annotation.TargetAssignment, true},

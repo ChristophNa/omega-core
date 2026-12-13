@@ -50,6 +50,13 @@ from `1.0.0` onward).
 
 ### Changed
 
+- **Stored `@material`, `@finish`, and `@surface` directly on `program.Function` and `program.Assignment`**:
+  added `program.SurfaceKind` (`SURFACE_MATERIAL`, `SURFACE_FINISH`, `SURFACE_PRESET`) and
+  `program.Surface` (`start`, `end`, `kind`) on `Function.surface` and `Assignment.surface`,
+  removed `program.Annotation`, `PackageFile.annotations`, `BuilderScope.AddAnnotation`, and
+  `annotation.Validate`, enforced `@material` on functions at parse time, and simplified
+  `annotation.ValidateReturns`, `types.Analyze`, `tool/materialswatch`, and `cmd/fix` to read
+  surface metadata directly off the annotated declaration.
 - **Granular per-platform wheel CI workflows and live README CI badges**: extracted shared wheel
   build/test steps into `.github/workflows/_wheel-platform.yml` with dedicated per-platform CI
   workflows (`wheel-linux-x86_64.yml`, `wheel-linux-arm64.yml`, `wheel-macos-x86_64.yml`,

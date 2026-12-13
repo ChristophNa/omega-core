@@ -76,41 +76,28 @@ func ReadAdjust() (map[string]*Adjustable, error) {
 			if fi >= len(lib.Sources) {
 				return nil, fmt.Errorf("%s: file %d has no source", lib.ImportPath, fi)
 			}
-			for _, a := range file.Annotations {
-				if a.Kind != "material" {
-					continue
-				}
-				fn := zeroArgFunction(file, a.Symbol)
-				if fn == nil {
-					continue
-				}
-				adj, err := adjustFor(pkg, file, lib.Sources[fi], path.Base(lib.ImportPath), fn)
-				if err != nil {
-					return nil, fmt.Errorf("%s.%s: %w", path.Base(lib.ImportPath), a.Symbol, err)
-				}
-				if adj != nil {
-					out[path.Base(lib.ImportPath)+"."+a.Symbol] = adj
+			for _, ft := range file.FnTypes {
+				for _, g := range ft.Groups {
+					if g.ParamCount != 0 {
+						continue
+					}
+					for _, fn := range g.Functions {
+						if fn.Surface == nil || fn.Surface.Kind != program.SurfaceKind_SURFACE_MATERIAL {
+							continue
+						}
+						adj, err := adjustFor(pkg, file, lib.Sources[fi], path.Base(lib.ImportPath), fn)
+						if err != nil {
+							return nil, fmt.Errorf("%s.%s: %w", path.Base(lib.ImportPath), ft.Name, err)
+						}
+						if adj != nil {
+							out[path.Base(lib.ImportPath)+"."+ft.Name] = adj
+						}
+					}
 				}
 			}
 		}
 	}
 	return out, nil
-}
-
-// zeroArgFunction is the preset's function: the overload of name that takes
-// nothing, which is what a @material names.
-func zeroArgFunction(file *program.PackageFile, name string) *program.Function {
-	for _, ft := range file.FnTypes {
-		if ft.Name != name {
-			continue
-		}
-		for _, g := range ft.Groups {
-			if g.ParamCount == 0 && len(g.Functions) > 0 {
-				return g.Functions[0]
-			}
-		}
-	}
-	return nil
 }
 
 // edit is a replacement of one span of the source text.

@@ -149,6 +149,18 @@ func CloneUIControl(ctrl *UIControl) *UIControl {
 	}
 }
 
+// CloneSurface returns a copy of Surface.
+func CloneSurface(surf *Surface) *Surface {
+	if surf == nil {
+		return nil
+	}
+	return &Surface{
+		Start: CloneLocation(surf.Start),
+		End:   CloneLocation(surf.End),
+		Kind:  surf.Kind,
+	}
+}
+
 // CloneParameter returns a copy of Parameter.
 func CloneParameter(param *Parameter) *Parameter {
 	if param == nil {
@@ -219,6 +231,7 @@ func CloneAssignment(assign *Assignment) *Assignment {
 		Variables:  vars,
 		Expression: CloneOperand(assign.Expression),
 		Range:      CloneRangeAnnotation(assign.Range),
+		Surface:    CloneSurface(assign.Surface),
 	}
 }
 
@@ -261,6 +274,7 @@ func CloneFunction(fn *Function) *Function {
 		FnTypes:     fnTypes,
 		Returns:     returns,
 		Deprecated:  fn.Deprecated,
+		Surface:     CloneSurface(fn.Surface),
 	}
 }
 
@@ -444,7 +458,6 @@ func ClonePackageFile(file *PackageFile) *PackageFile {
 		GradientReturns:  gradientReturns,
 		DisplacedReturns: displacedReturns,
 		ToleranceReturns: toleranceReturns,
-		Annotations:      file.Annotations,
 	}
 }
 

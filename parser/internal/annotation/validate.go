@@ -50,10 +50,8 @@ func ValidateTarget(name string, target Target) error {
 		}
 		return fmt.Errorf("@%s annotation cannot be applied to %s", name, target)
 
-	case Material, Finish:
-		// Recorded annotations mark a browsable symbol rather than wrapping an
-		// expression, so a function declaration is as valid a target as an
-		// assignment.
+	case Finish:
+		// @finish marks a colourless material finish (constant or function).
 		if target == TargetAssignment || target == TargetFunction {
 			return nil
 		}
@@ -61,6 +59,17 @@ func ValidateTarget(name string, target Target) error {
 			return fmt.Errorf("unsupported parameter annotation @%s", name)
 		}
 		return fmt.Errorf("@%s annotation cannot be applied to %s", name, target)
+
+	case Material:
+		// A material is a record and its colour together, so @material marks a
+		// function returning both; a record with no albedo is a @finish.
+		if target == TargetFunction {
+			return nil
+		}
+		if target == TargetParameter {
+			return fmt.Errorf("unsupported parameter annotation @%s", name)
+		}
+		return fmt.Errorf("@%s annotation can only be applied to function declarations", name)
 
 	case Surface:
 		// An operator takes a surface and returns the modified one, which

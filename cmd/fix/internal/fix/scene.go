@@ -123,11 +123,20 @@ func firstStatementLineIndex(file *program.PackageFile, lines []string) int {
 	for _, imp := range file.WarpImports {
 		consider(imp.Start)
 	}
-	for _, ann := range file.Annotations {
-		consider(ann.Start)
-	}
 	for _, assign := range file.Assignments {
 		consider(assign.Start)
+		if assign.Surface != nil {
+			consider(assign.Surface.Start)
+		}
+	}
+	for _, ft := range file.FnTypes {
+		for _, g := range ft.Groups {
+			for _, fn := range g.Functions {
+				if fn.Surface != nil {
+					consider(fn.Surface.Start)
+				}
+			}
+		}
 	}
 	for _, ret := range file.Returns {
 		consider(ret.Start)

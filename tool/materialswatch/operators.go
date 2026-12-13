@@ -62,51 +62,35 @@ func ReadOperators() (map[string]*Operator, error) {
 			if fi >= len(lib.Sources) {
 				return nil, fmt.Errorf("%s: file %d has no source", lib.ImportPath, fi)
 			}
-			for _, a := range file.Annotations {
-				if a.Kind != "surface" {
+			for _, ft := range file.FnTypes {
+				var preset *program.Function
+				for _, g := range ft.Groups {
+					for _, fn := range g.Functions {
+						if fn.Surface == nil || fn.Surface.Kind != program.SurfaceKind_SURFACE_PRESET {
+							continue
+						}
+						if !takesOnlySlots(fn) {
+							return nil, fmt.Errorf("%s.%s: @surface overload must take only slots: the substrate first, then at most one @color and one @frame", pkgName, ft.Name)
+						}
+						if preset != nil {
+							return nil, fmt.Errorf("%s.%s: two overloads are annotated @surface", pkgName, ft.Name)
+						}
+						preset = fn
+					}
+				}
+				if preset == nil {
 					continue
 				}
-				fn, err := presetOverload(file, a.Symbol)
+				op, err := operatorFor(pkg, file, lib.Sources[fi], pkgName, ft.Name, preset)
 				if err != nil {
-					return nil, fmt.Errorf("%s.%s: %w", pkgName, a.Symbol, err)
-				}
-				op, err := operatorFor(pkg, file, lib.Sources[fi], pkgName, a.Symbol, fn)
-				if err != nil {
-					return nil, fmt.Errorf("%s.%s: %w", pkgName, a.Symbol, err)
+					return nil, fmt.Errorf("%s.%s: %w", pkgName, ft.Name, err)
 				}
 				op.Library = lib.ImportPath
-				out[pkgName+"."+a.Symbol] = op
+				out[pkgName+"."+ft.Name] = op
 			}
 		}
 	}
 	return out, nil
-}
-
-// presetOverload is the one overload of name whose every parameter is a slot.
-// @surface marks the name, as every recorded annotation does, so the operator's
-// full forms carry it too; the preset is told apart by what it takes.
-func presetOverload(file *program.PackageFile, name string) (*program.Function, error) {
-	var found *program.Function
-	for _, ft := range file.FnTypes {
-		if ft.Name != name {
-			continue
-		}
-		for _, g := range ft.Groups {
-			for _, fn := range g.Functions {
-				if !takesOnlySlots(fn) {
-					continue
-				}
-				if found != nil {
-					return nil, fmt.Errorf("two overloads take only slots")
-				}
-				found = fn
-			}
-		}
-	}
-	if found == nil {
-		return nil, fmt.Errorf("no overload takes only slots: the substrate first, then at most one @color and one @frame")
-	}
-	return found, nil
 }
 
 // takesOnlySlots: the substrate first, unannotated, then at most one @color

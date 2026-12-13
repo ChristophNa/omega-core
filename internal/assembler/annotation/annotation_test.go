@@ -12,24 +12,8 @@ import (
 	parser "github.com/Gradient-Control-Laboratories/omega-core/parser"
 )
 
-func parseAndValidate(t *testing.T, src string) error {
-	t.Helper()
-	srcMgr := source.NewLocalManager("../../../stdlib")
-	prog, diags, err := collect.Program([]string{src}, srcMgr, parser.ParsePackage)
-	if len(diags) != 0 {
-		t.Fatalf("unexpected diagnostics: %+v", diags)
-	}
-	if err != nil {
-		return err
-	}
-	if err := link.References(prog, srcMgr, parser.ParsePackage); err != nil {
-		return err
-	}
-	return annotation.Validate(prog)
-}
-
-// parseAndValidateReturns runs the pair-shape check, which needs resolved
-// types and so runs after types.Analyze rather than beside Validate.
+// parseAndValidateReturns parses, links, types, and runs the @material
+// return-pair check.
 func parseAndValidateReturns(t *testing.T, src string) error {
 	t.Helper()
 	srcMgr := source.NewLocalManager("../../../stdlib")
@@ -41,9 +25,6 @@ func parseAndValidateReturns(t *testing.T, src string) error {
 		return err
 	}
 	if err := link.References(prog, srcMgr, parser.ParsePackage); err != nil {
-		return err
-	}
-	if err := annotation.Validate(prog); err != nil {
 		return err
 	}
 	if err := types.Analyze(prog); err != nil {
@@ -81,7 +62,7 @@ func TestMaterialConstantIsRejected(t *testing.T) {
 brassColor = [0.95, 0.90, 0.69];
 return sphere(1);
 `
-	err := parseAndValidate(t, src)
+	err := parseAndValidateReturns(t, src)
 	if err == nil {
 		t.Fatalf("expected a constant-is-not-a-material error, got nil")
 	}
@@ -167,7 +148,7 @@ cup = sphere(3);
 cup.material = matte;
 return cup;
 `
-	if err := parseAndValidate(t, src); err != nil {
+	if err := parseAndValidateReturns(t, src); err != nil {
 		t.Fatalf("unexpected validation error: %v", err)
 	}
 }
@@ -202,7 +183,7 @@ func TestUnannotatedProgramIsUnaffected(t *testing.T) {
 brass = material.make(0.3, 1, 1.5);
 return sphere(1);
 `
-	if err := parseAndValidate(t, src); err != nil {
+	if err := parseAndValidateReturns(t, src); err != nil {
 		t.Fatalf("unexpected validation error: %v", err)
 	}
 }
