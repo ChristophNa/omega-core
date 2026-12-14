@@ -197,6 +197,12 @@ func (f *FnScope) SetDeprecated(message string) {
 	f.Function.Deprecated = message
 }
 
+// SetSurface records a surface catalog annotation (@material, @finish, or
+// @surface) on this function overload.
+func (f *FnScope) SetSurface(surf *program.Surface) {
+	f.Function.Surface = surf
+}
+
 func (f *FnScope) AddPropertyAssignment(varName, propName string, expr *program.Operand, start, end *program.Location) error {
 	f.init()
 	variable, ok := f.Variables[varName]
@@ -223,10 +229,6 @@ func (f *FnScope) AddPropertyAssignment(varName, propName string, expr *program.
 
 	variable.Var.AddPropertyAssignment(propName, expr, start, end)
 	return nil
-}
-
-func (f *FnScope) AddAnnotation(ann *program.Annotation) error {
-	return fmt.Errorf("@%s can only annotate a top-level declaration", ann.Kind)
 }
 
 func (f *FnScope) AddImport(imp *program.Import) error {

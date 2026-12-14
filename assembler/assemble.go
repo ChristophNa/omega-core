@@ -179,12 +179,6 @@ func assembleWithOptions(primarySources []string, srcMgr source.Manager, o *opti
 	}
 
 	// 3. Property Expansion & Initial Type Analysis
-	// Hold each declaration-level annotation to its contract — @material to the
-	// companion colour its library pairs it with — now that linking has brought
-	// every dependency package in.
-	if err = annotation.Validate(prog); err != nil {
-		return nil, err
-	}
 	// Validate property assignment semantics, scope rules, and DAG cycles before expanding.
 	report("Expanding properties & types", 3)
 	if err = propval.Validate(prog); err != nil {

@@ -265,6 +265,10 @@ message Assignment {
 
     // Optional range annotation defining slider bounds and period
     Range range = 5;
+
+    // Optional surface catalog annotation (@finish on a top-level constant).
+    // Recorded here, never lowered: the assignment compiles identically.
+    Surface surface = 6;
 }
 
 message Variable {
@@ -295,29 +299,21 @@ message Property {
     Operand expression = 4;
 }
 
-// A declaration-level annotation: `@material brass = metal.finish(0.3);`,
-// `@material walnut(axisOrigin, axisDir) { ... }`, or `@finish matte = ...`.
-//
-// Unlike @point and @transform, which the parser lowers into uiPoint and
-// uiTransform calls inside the expression tree, an annotation recorded here
-// stays out of the tree entirely. Nothing in build or codegen has to strip it,
-// and the symbol it names compiles exactly as it would unannotated, so an
-// annotation can mark a function as readily as a constant.
-message Annotation {
-    // The annotation's name without the '@' (e.g. "material").
-    string kind = 1;
+enum SurfaceKind {
+    SURFACE_UNSPECIFIED = 0;
+    SURFACE_MATERIAL    = 1;
+    SURFACE_FINISH      = 2;
+    SURFACE_PRESET      = 3;
+}
 
-    // The top-level symbol the annotation marks: the variable name of an
-    // annotated assignment, or the function name of an annotated function
-    // declaration. Overloads share one entry, because an annotation marks a
-    // name rather than a particular arity.
-    string symbol = 2;
-
-    // The location containing the '@'
-    Location start = 3;
-
-    // The location one beyond the last character of the annotated symbol's name
-    Location end = 4;
+// A surface catalog annotation attached to a top-level Function or Assignment:
+// @material, @finish, or @surface. Recorded on the declaration directly, never
+// lowered: the symbol compiles identically to an unannotated declaration.
+message Surface {
+    // Source span from '@' through the annotated symbol's name.
+    Location    start = 1;
+    Location    end   = 2;
+    SurfaceKind kind  = 3;
 }
 
 // A function type contains one or more function groups all having the same name
@@ -349,6 +345,10 @@ message Function {
 
     // Deprecation guidance from @deprecated("use ..."), or empty if active.
     string deprecated = 5;
+
+    // Optional surface catalog annotation (@material, @finish, or @surface) on
+    // this function overload. Recorded here, never lowered.
+    Surface surface = 6;
 }
 
 enum UIControlKind {
@@ -502,8 +502,7 @@ message PackageFile {
     repeated Operand      colorReturns = 10;
     repeated Operand      materialReturns = 11;
 
-    // Declaration-level annotations on this file's top-level declarations
-    repeated Annotation   annotations  = 12;
+    reserved 12; // previously repeated Annotation annotations
 
     // Lowered spatial gradient (vec3, d/dp) of each return, parallel to returns
     // on the primary package's last file. Only set when assembly is asked for

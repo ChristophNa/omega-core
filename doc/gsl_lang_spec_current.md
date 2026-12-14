@@ -91,8 +91,9 @@ String             = StringLiteral
 The parser handles an annotation in one of four ways: it attaches slider metadata (`@range`), it
 attaches a `UIControl` hint directly to an `Operand` or `Parameter` (`@point`, `@direction`,
 `@color`, `@transform`, `@spline`, `@frame`), it stores deprecation guidance directly on
-`Function.deprecated` (`@deprecated`), or it records a declaration-level `PackageFile.Annotation`
-(`@material`, `@finish`, `@surface`). No annotation changes what a program computes.
+`Function.deprecated` (`@deprecated`), or it attaches a `Surface` catalog tag directly to
+`Function.surface` or `Assignment.surface` (`@material`, `@finish`, `@surface`). No annotation
+changes what a program computes.
 
 - `@point e`, `@direction e`, `@direction(anchor) e`, `@color e`, and `@transform e` attach a
   `UIControl` (`kind`, `start`/`end`, and optional `anchor` operand) directly to the annotated
@@ -103,8 +104,11 @@ attaches a `UIControl` hint directly to an `Operand` or `Parameter` (`@point`, `
 - UI extraction (`assembler.WithExtractUI`) inspects `Operand.uiControl` directly; `op.Start`..`op.End`
   is the editable value span while `op.UiControl.Start`..`op.UiControl.End` is the directive span.
   Backends evaluate the `Operand` directly without unwrapping any synthetic calls.
-- `@material`, `@finish` and `@surface` go into `PackageFile.Annotations`. They mark a name, covering every
-  overload of an annotated function, and never change what the declaration compiles to.
+- `@material`, `@finish`, and `@surface` attach a `Surface` (`kind`: `SURFACE_MATERIAL`,
+  `SURFACE_FINISH`, or `SURFACE_PRESET`, plus `start`/`end`) directly to the annotated `Function`
+  overload (`Function.surface`) or top-level constant (`Assignment.surface`, `@finish` only).
+  `@material` on a constant is rejected at parse time (directing authors to `@finish`). They never
+  change what the declaration compiles to.
 - `@deprecated("use ...")` on a function declaration stores its string-literal message directly in
   `Function.deprecated` on that specific overload, so an overload can be retired while the rest of
   the name stays. The linker reports a warning at each call of the marked overload that a document

@@ -201,10 +201,6 @@ func removeFile(fileScope *scope.PkgFileScope, returnExprs []*program.Operand, o
 		GradientReturns:  fileScope.File.GradientReturns,
 		DisplacedReturns: fileScope.File.DisplacedReturns,
 		ToleranceReturns: fileScope.File.ToleranceReturns,
-		// Annotations describe the source, not the reachable code, so they
-		// survive deadcoding: a material browser wants every library material,
-		// not only the ones the document being assembled happens to use.
-		Annotations: fileScope.File.Annotations,
 	}
 
 	return newFile, outOfScope, nil
@@ -256,6 +252,8 @@ func removeFn(fnScope *scope.FnScope, resolvedFns map[*scope.FnScope]bool, fnCac
 		Assignments: linker.ResolvedAssignments(),
 		FnTypes:     newFnTypes,
 		Returns:     returnExprs,
+		Deprecated:  fnScope.Function.Deprecated,
+		Surface:     fnScope.Function.Surface,
 	}
 
 	fnCache[fnScope] = fnResult{fn: newFn, outOfScope: outOfScope, err: nil}

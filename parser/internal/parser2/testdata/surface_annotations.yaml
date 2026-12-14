@@ -1,9 +1,6 @@
 Expected:
   files:
-    - annotations:
-        - kind: surface
-          symbol: turned
-      assignments:
+    - assignments:
         - expression:
             fnCall:
               arguments:
@@ -56,6 +53,8 @@ Expected:
                         name: cut
                     - reference:
                         name: tone
+                  surface:
+                    kind: SURFACE_PRESET
               paramCount: 3
             - functions:
                 - parameters:

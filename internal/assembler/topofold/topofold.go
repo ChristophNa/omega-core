@@ -389,7 +389,6 @@ func (s *evalScope) scopePackage() *program.Package {
 			WarpImports:      f.WarpImports,
 			ColorReturns:     f.ColorReturns,
 			MaterialReturns:  f.MaterialReturns,
-			Annotations:      f.Annotations,
 			GradientReturns:  f.GradientReturns,
 			DisplacedReturns: f.DisplacedReturns,
 			ToleranceReturns: f.ToleranceReturns,

@@ -6,13 +6,10 @@ import (
 )
 
 // @deprecated("use ...") is stored directly on the Function overload it marks,
-// leaving PackageFile.Annotations empty, and the function is built as usual.
+// and the function is built as usual.
 func TestDeprecatedAnnotationRecordsMessageOnFunction(t *testing.T) {
 	file := parseFile(t, "@deprecated(\"use turn(shape, angle)\")\nspin(v, angle) { return v * angle; }\nreturn sphere(1);")
 
-	if len(file.Annotations) != 0 {
-		t.Fatalf("expected zero file annotations, got %d (%+v)", len(file.Annotations), file.Annotations)
-	}
 	if len(file.FnTypes) != 1 || file.FnTypes[0].Name != "spin" {
 		t.Fatalf("the annotated function was not built: %+v", file.FnTypes)
 	}
@@ -37,9 +34,6 @@ func TestDeprecatedAnnotationMarksOneOverload(t *testing.T) {
 		"return sphere(1);",
 	}, "\n"))
 
-	if len(file.Annotations) != 0 {
-		t.Fatalf("expected zero file annotations, got %d", len(file.Annotations))
-	}
 	if len(file.FnTypes) != 1 || file.FnTypes[0].Name != "spin" {
 		t.Fatalf("expected spin FnType, got %+v", file.FnTypes)
 	}

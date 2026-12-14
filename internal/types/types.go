@@ -150,36 +150,26 @@ func analyzePackage(pkg *program.Package, path string, prog *program.Program, pk
 		}
 	}
 
-	// 4a. Infer the returns of ANNOTATED ZERO-ARGUMENT functions. Every other
-	// function body is inferred from a call site, because its parameter types
-	// come from the arguments — so an uncalled function is never typed at all.
-	// A zero-parameter function is the exception: there are no argument types
-	// to supply, so its body can be inferred standalone. That is what lets the
-	// annotation package hold a @material pair to the material and colour it
-	// promises even in a document that never draws with it, which is the whole
-	// point of an annotation surviving deadcode.
+	// 4a. Infer the returns of surface-annotated ZERO-ARGUMENT functions. Every
+	// other function body is inferred from a call site, because its parameter
+	// types come from the arguments — so an uncalled function is never typed at
+	// all. A zero-parameter function is the exception: there are no argument
+	// types to supply, so its body can be inferred standalone. That is what lets
+	// annotation.ValidateReturns hold a @material pair to the material and colour
+	// it promises even in a document that never draws with it.
 	for _, file := range pkg.Files {
-		for _, ann := range file.Annotations {
-			if ann == nil {
-				continue
-			}
-			// @deprecated promises nothing about what its function returns,
-			// so it brings no function into typing that a call would not.
-			if ann.Kind == "deprecated" {
-				continue
-			}
-			fnType := pa.env.fns[ann.Symbol]
-			if fnType == nil {
-				continue
-			}
+		for _, fnType := range file.FnTypes {
 			for _, group := range fnType.Groups {
 				if group.ParamCount != 0 {
 					continue
 				}
 				for _, fn := range group.Functions {
+					if fn.Surface == nil {
+						continue
+					}
 					retTypes, err := pa.inferUserCall(fn, nil, pa.env, file)
 					if err != nil {
-						return nil, fmt.Errorf("@%s %s: %w", ann.Kind, ann.Symbol, err)
+						return nil, fmt.Errorf("%s: %w", fnType.Name, err)
 					}
 					// Stamp the returns. inferOperandType deliberately does not
 					// cache inside a function body, because the same body takes
