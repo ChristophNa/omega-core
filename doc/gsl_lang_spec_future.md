@@ -172,10 +172,10 @@ String             = StringLiteral
   across all comma-separated multi-item lists, including parameters, argument lists,
   return expressions, variable assignments, and list literals (`[...]`).
 * **First-Class AST Annotations**: In GSL v2, annotations are first-class constructs
-  in the Abstract Syntax Tree (AST), represented directly across declarations, parameters,
-  and expressions. Annotations are not desugared into synthetic function calls or external sidecars;
-  they are preserved as structured AST nodes (`Annotation`) containing their directive name,
-  source positions, and optional compile-time argument expressions.
+  in the Abstract Syntax Tree (AST), represented directly across packages, declarations, parameters,
+  and expressions. Annotations are not desugared into synthetic function calls or detached side-tables;
+  they are preserved as typed AST nodes (`Scene`, `Duration`, `Caption`, `Range`, `UIControl`,
+  `Surface`, and `Function.deprecated`) attached directly to the constructs they annotate.
 * **Viewport Annotations (`@point`, `@transform`, `@spline`)**: The parser supports `@point`,
   `@transform`, and `@spline` annotations on variable assignments and inline expressions.
   As first-class AST elements, viewport annotations attach interactive UI metadata
@@ -469,6 +469,7 @@ Annotations are organized into five categories based on their role:
 | Metadata      | `@material`                                       | Function declarations                           |
 | Metadata      | `@finish`                                         | Variable assignments, function declarations     |
 | Metadata      | `@surface`                                        | Function declarations                           |
+| Metadata      | `@deprecated("use ...")`                          | Function declarations                           |
 
 #### 1. Presentation Annotations
 
@@ -868,6 +869,12 @@ function declaration.
 
 Takes no arguments and is valid only on function declarations. Marks a surface operator preset
 taking a base material first and returning the modified surface.
+
+##### Deprecation Annotations (`@deprecated`)
+
+Takes one string literal argument describing the replacement (e.g., `@deprecated("use transform.rotateZ")`)
+and is valid only on top-level function declarations. Marks that specific function overload so cross-package
+calls emit a compiler warning without changing compilation or execution behavior.
 
 ### 8. Geometry and Field Properties
 
