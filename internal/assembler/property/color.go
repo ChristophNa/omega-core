@@ -161,114 +161,157 @@ func newResolver(pkg *program.Package, getImport program.GetImportFunc, spec fie
 // restores what the pre-compositional (flat) resolver emitted. The innermost
 // remap around each leaf is kept, so an oracle inside it (noise) still gets its
 // implicit p bound once.
+//
+// The field is a graph, not a tree: a subexpression is often reached through
+// many parents (quadricDistance chains Newton steps that each read the last one
+// several times). Each operand is therefore rewritten once and its rewrite
+// shared, so the result keeps the input's sharing instead of growing
+// exponentially with it.
 func flattenRemaps(op *program.Operand) *program.Operand {
+	return (&remapFlattener{
+		done:     map[*program.Operand]*program.Operand{},
+		pushed:   map[pushKey]*program.Operand{},
+		hasRemap: map[*program.Operand]bool{},
+	}).flatten(op)
+}
+
+// remapFlattener memoizes flattenRemaps' three recursions by operand pointer.
+type remapFlattener struct {
+	done     map[*program.Operand]*program.Operand
+	pushed   map[pushKey]*program.Operand
+	hasRemap map[*program.Operand]bool
+}
+
+// pushKey is one push: op evaluated at p = coord.
+type pushKey struct{ op, coord *program.Operand }
+
+func (f *remapFlattener) flatten(op *program.Operand) *program.Operand {
 	if op == nil {
 		return nil
 	}
+	if out, ok := f.done[op]; ok {
+		return out
+	}
+	out := op
 	switch t := op.T.(type) {
 	case *program.Operand_Expression:
 		e := t.Expression
 		ops := make([]*program.Operand, len(e.Operands))
 		for i, o := range e.Operands {
-			ops[i] = flattenRemaps(o)
+			ops[i] = f.flatten(o)
 		}
-		if e.Operation == program.Operation_REMAP {
-			body, coord := ops[0], ops[1]
-			if containsRemap(body) {
-				return pushRemap(body, coord) // collapse: push coord into inner remaps
-			}
-			return nary(program.Operation_REMAP, body, coord) // innermost: keep
+		switch {
+		case e.Operation != program.Operation_REMAP:
+			out = nary(e.Operation, ops...)
+		case f.containsRemap(ops[0]):
+			out = f.push(ops[0], ops[1]) // collapse: push coord into inner remaps
+		default:
+			out = nary(program.Operation_REMAP, ops[0], ops[1]) // innermost: keep
 		}
-		return nary(e.Operation, ops...)
 	case *program.Operand_FnCall:
 		fc := t.FnCall
 		args := make([]*program.Operand, len(fc.Arguments))
 		for i, a := range fc.Arguments {
-			args[i] = flattenRemaps(a)
+			args[i] = f.flatten(a)
 		}
-		return &program.Operand{T: &program.Operand_FnCall{FnCall: &program.FnCall{
+		out = &program.Operand{T: &program.Operand_FnCall{FnCall: &program.FnCall{
 			Reference: &program.Reference{Prefix: fc.Reference.Prefix, Name: fc.Reference.Name}, Arguments: args}}}
 	}
-	return op
+	f.done[op] = out
+	return out
 }
 
-// pushRemap evaluates op at p = coord, flattening rather than nesting: implied
+// push evaluates op at p = coord, flattening rather than nesting: implied
 // variables become coord's components, and a REMAP(body, inner) composes as
-// REMAP(body, pushRemap(inner, coord)) — the coord pushes into the inner
+// REMAP(body, push(inner, coord)) — the coord pushes into the inner
 // coordinate while body keeps its own remap frame (its p stays inner, so an
 // oracle in body is bound once). It never creates a new outer remap. ACCESS
 // selectors (the x/y/z of a swizzle) are left alone; only the base is rebound.
-func pushRemap(op, coord *program.Operand) *program.Operand {
+func (f *remapFlattener) push(op, coord *program.Operand) *program.Operand {
 	if op == nil {
 		return nil
 	}
+	key := pushKey{op, coord}
+	if out, ok := f.pushed[key]; ok {
+		return out
+	}
+	out := op
 	switch t := op.T.(type) {
 	case *program.Operand_Reference:
 		switch t.Reference.Name {
 		case program.PVarName:
-			return coord
+			out = coord
 		case program.XVarName:
-			return nary(program.Operation_ACCESS, coord, ref(program.XVarName))
+			out = nary(program.Operation_ACCESS, coord, ref(program.XVarName))
 		case program.YVarName:
-			return nary(program.Operation_ACCESS, coord, ref(program.YVarName))
+			out = nary(program.Operation_ACCESS, coord, ref(program.YVarName))
 		case program.ZVarName:
-			return nary(program.Operation_ACCESS, coord, ref(program.ZVarName))
+			out = nary(program.Operation_ACCESS, coord, ref(program.ZVarName))
 		}
-		return op
 	case *program.Operand_Expression:
 		e := t.Expression
 		switch e.Operation {
 		case program.Operation_REMAP:
-			return nary(program.Operation_REMAP, e.Operands[0], pushRemap(e.Operands[1], coord))
+			out = nary(program.Operation_REMAP, e.Operands[0], f.push(e.Operands[1], coord))
 		case program.Operation_ACCESS:
 			ops := make([]*program.Operand, len(e.Operands))
-			ops[0] = pushRemap(e.Operands[0], coord)
+			ops[0] = f.push(e.Operands[0], coord)
 			for i := 1; i < len(e.Operands); i++ {
 				ops[i] = e.Operands[i] // selector, not a rebindable p
 			}
-			return nary(program.Operation_ACCESS, ops...)
+			out = nary(program.Operation_ACCESS, ops...)
 		default:
 			ops := make([]*program.Operand, len(e.Operands))
 			for i, o := range e.Operands {
-				ops[i] = pushRemap(o, coord)
+				ops[i] = f.push(o, coord)
 			}
-			return nary(e.Operation, ops...)
+			out = nary(e.Operation, ops...)
 		}
 	case *program.Operand_FnCall:
 		fc := t.FnCall
 		args := make([]*program.Operand, len(fc.Arguments))
 		for i, a := range fc.Arguments {
-			args[i] = pushRemap(a, coord)
+			args[i] = f.push(a, coord)
 		}
-		return &program.Operand{T: &program.Operand_FnCall{FnCall: &program.FnCall{
+		out = &program.Operand{T: &program.Operand_FnCall{FnCall: &program.FnCall{
 			Reference: &program.Reference{Prefix: fc.Reference.Prefix, Name: fc.Reference.Name}, Arguments: args}}}
 	}
-	return op
+	f.pushed[key] = out
+	return out
 }
 
 // containsRemap reports whether op has a REMAP anywhere in its tree.
 func containsRemap(op *program.Operand) bool {
+	return (&remapFlattener{hasRemap: map[*program.Operand]bool{}}).containsRemap(op)
+}
+
+func (f *remapFlattener) containsRemap(op *program.Operand) bool {
 	if op == nil {
 		return false
 	}
+	if has, ok := f.hasRemap[op]; ok {
+		return has
+	}
+	has := false
 	switch t := op.T.(type) {
 	case *program.Operand_Expression:
-		if t.Expression.Operation == program.Operation_REMAP {
-			return true
-		}
+		has = t.Expression.Operation == program.Operation_REMAP
 		for _, o := range t.Expression.Operands {
-			if containsRemap(o) {
-				return true
+			if has {
+				break
 			}
+			has = f.containsRemap(o)
 		}
 	case *program.Operand_FnCall:
 		for _, a := range t.FnCall.Arguments {
-			if containsRemap(a) {
-				return true
+			if has {
+				break
 			}
+			has = f.containsRemap(a)
 		}
 	}
-	return false
+	f.hasRemap[op] = has
+	return has
 }
 
 // resolver resolves each declaration's property field compositionally. decls

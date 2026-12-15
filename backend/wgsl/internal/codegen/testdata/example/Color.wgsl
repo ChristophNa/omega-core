@@ -4,15 +4,15 @@ fn gsl_floored(a: f32, n: f32) -> f32 {
 
 fn gsl_remap(p: vec3<f32>, gsl_param_3_27: f32, gsl_param_4_24: f32, time: f32, noiseTex: texture_3d<f32>) -> f32 {
   let ball = length(p) - 5.0;
-  let gsl_tmp_1 = p / 1.0;
-  let cellular = (gsl_cellularScan(gsl_tmp_1, 1, noiseTex).f2 - gsl_cellularScan(gsl_tmp_1, 1, noiseTex).f1) * 1.0;
+  let gsl_tmp_5 = p / 1.0;
+  let cellular = (gsl_cellularScan(gsl_tmp_5, 1, noiseTex).f2 - gsl_cellularScan(gsl_tmp_5, 1, noiseTex).f1) * 1.0;
   let ballSpike = ball + cellular * 0.2;
   return ballSpike;
 }
 
 fn gsl_remap_2(p: vec3<f32>, gsl_param_3_27: f32, gsl_param_4_24: f32, time: f32, vector_dirZ: vec3<f32>, noiseTex: texture_3d<f32>) -> f32 {
-  let gsl_tmp_2 = time * 0.5;
-  let ballRot = gsl_remap(vec3<f32>(p.x * cos(gsl_tmp_2) - p.z * sin(gsl_tmp_2), p.y, p.z * cos(gsl_tmp_2) + p.x * sin(gsl_tmp_2)), gsl_param_3_27, gsl_param_4_24, time, noiseTex);
+  let gsl_tmp_6 = time * 0.5;
+  let ballRot = gsl_remap(vec3<f32>(p.x * cos(gsl_tmp_6) - p.z * sin(gsl_tmp_6), p.y, p.z * cos(gsl_tmp_6) + p.x * sin(gsl_tmp_6)), gsl_param_3_27, gsl_param_4_24, time, noiseTex);
   return ballRot;
 }
 
@@ -32,8 +32,8 @@ fn builtin_unionRound(fields: vec2<f32>, radius: f32, noiseTex: texture_3d<f32>)
 }
 
 fn gsl_remap_3(p: vec3<f32>, gsl_param_3_27: f32, gsl_param_4_24: f32, time: f32, vector_dirZ: vec3<f32>, color_viridisData: array<vec3<f32>, 11>, noiseTex: texture_3d<f32>) -> vec3<f32> {
-  let gsl_tmp_1 = p / 1.0;
-  let cellular = (gsl_cellularScan(gsl_tmp_1, 1, noiseTex).f2 - gsl_cellularScan(gsl_tmp_1, 1, noiseTex).f1) * 1.0;
+  let gsl_tmp_5 = p / 1.0;
+  let cellular = (gsl_cellularScan(gsl_tmp_5, 1, noiseTex).f2 - gsl_cellularScan(gsl_tmp_5, 1, noiseTex).f1) * 1.0;
   return color_sampleMap(color_viridisData, cellular * 1.2, noiseTex);
 }
 
@@ -54,12 +54,6 @@ fn gsl_remap_6(p: vec3<f32>, gsl_param_3_27: f32, gsl_param_4_24: f32, time: f32
   let ballrad = gsl_param_4_24;
   let balls = builtin_unionRound(vec2<f32>(ballTrans, ball2), ballrad, noiseTex);
   return balls;
-}
-
-fn gsl_remap_7(p: vec3<f32>, gsl_param_3_27: f32, gsl_param_4_24: f32, time: f32, vector_dirZ: vec3<f32>, color_viridisData: array<vec3<f32>, 11>, color_gray: vec3<f32>, color_lightGray: vec3<f32>, noiseTex: texture_3d<f32>) -> vec3<f32> {
-  let gsl_tmp_1 = p / 1.0;
-  let cellular = (gsl_cellularScan(gsl_tmp_1, 1, noiseTex).f2 - gsl_cellularScan(gsl_tmp_1, 1, noiseTex).f1) * 1.0;
-  return color_sampleMap(color_viridisData, cellular * 1.2, noiseTex);
 }
 
 fn color_sampleMap(palette: array<vec3<f32>, 11>, t: f32, noiseTex: texture_3d<f32>) -> vec3<f32> {
@@ -93,14 +87,23 @@ fn gsl_colorField(p: vec3<f32>, time: f32, gsl_colorIdx: u32, gsl_param_3_27: f3
     let vector_dirZ = vec3<f32>(0.0, 0.0, 1.0);
     let height = gsl_param_3_27;
     let color_viridisData = array<vec3<f32>, 11>(vec3<f32>(0.267, 0.005, 0.329), vec3<f32>(0.283, 0.141, 0.458), vec3<f32>(0.254, 0.265, 0.53), vec3<f32>(0.207, 0.372, 0.553), vec3<f32>(0.164, 0.471, 0.558), vec3<f32>(0.128, 0.567, 0.551), vec3<f32>(0.135, 0.659, 0.518), vec3<f32>(0.267, 0.749, 0.441), vec3<f32>(0.478, 0.821, 0.318), vec3<f32>(0.741, 0.873, 0.15), vec3<f32>(0.993, 0.906, 0.144));
+    let gsl_tmp_11 = clamp(clamp(gsl_remap_3(vec3<f32>((p - vector_dirZ * height).x * cos(time * 0.5) - (p - vector_dirZ * height).z * sin(time * 0.5), (p - vector_dirZ * height).y, (p - vector_dirZ * height).z * cos(time * 0.5) + (p - vector_dirZ * height).x * sin(time * 0.5)), gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, noiseTex) * 1.0, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)) * 1.0, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
     let ballTrans = gsl_remap_2(p - vector_dirZ * height, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, noiseTex);
     let ball2 = length(p - vec3<f32>(6.0, 0.0, 2.0)) - 2.0;
     let ballrad = gsl_param_4_24;
     let balls = builtin_unionRound(vec2<f32>(ballTrans, ball2), ballrad, noiseTex);
     let flr = p.z;
+    let gsl_tmp_8 = select(0.0, -1.0, -balls + ballrad > 0.0);
+    let gsl_tmp_9 = select(0.0, -0.0, -flr + ballrad > 0.0);
+    let gsl_tmp_7 = 0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0);
+    let gsl_tmp_10 = -(select(0.0, select(-0.0, -1.0, -balls > -flr), max(-balls, -flr) < 0.000000000000000000000000000001 - ballrad) + select(0.0, gsl_tmp_8 * max(-balls + ballrad, 0.0) + max(-balls + ballrad, 0.0) * gsl_tmp_8 + gsl_tmp_9 * max(-flr + ballrad, 0.0) + max(-flr + ballrad, 0.0) * gsl_tmp_9, gsl_tmp_7 > 0.000000000000000000000000000001) / (2.0 * (sqrt(max(gsl_tmp_7, 0.000000000000000000000000000001)) + 1.0 - select(0.0, 1.0, (sqrt(max(gsl_tmp_7, 0.000000000000000000000000000001)) > 0.0)))));
     let color_gray = vec3<f32>(0.5, 0.5, 0.5);
     let color_lightGray = vec3<f32>(0.75, 0.75, 0.75);
-    return vec4<f32>(clamp((clamp(clamp(gsl_remap_3(vec3<f32>((p - vector_dirZ * height).x * cos(time * 0.5) - (p - vector_dirZ * height).z * sin(time * 0.5), (p - vector_dirZ * height).y, (p - vector_dirZ * height).z * cos(time * 0.5) + (p - vector_dirZ * height).x * sin(time * 0.5)), gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, noiseTex) * 1.0, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)) * 1.0, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)) * -(select(0.0, select(-0.0, -1.0, -balls > -flr), max(-balls, -flr) < 0.000000000000000000000000000001 - ballrad) + select(0.0, select(0.0, -1.0, -balls + ballrad > 0.0) * max(-balls + ballrad, 0.0) + max(-balls + ballrad, 0.0) * select(0.0, -1.0, -balls + ballrad > 0.0) + select(0.0, -0.0, -flr + ballrad > 0.0) * max(-flr + ballrad, 0.0) + max(-flr + ballrad, 0.0) * select(0.0, -0.0, -flr + ballrad > 0.0), 0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0) > 0.000000000000000000000000000001) / (2.0 * (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) + 1.0 - select(0.0, 1.0, (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) > 0.0))))) + gsl_remap_4(p, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex) * -(select(0.0, select(-1.0, -0.0, -balls > -flr), max(-balls, -flr) < 0.000000000000000000000000000001 - ballrad) + select(0.0, select(0.0, -0.0, -balls + ballrad > 0.0) * max(-balls + ballrad, 0.0) + max(-balls + ballrad, 0.0) * select(0.0, -0.0, -balls + ballrad > 0.0) + select(0.0, -1.0, -flr + ballrad > 0.0) * max(-flr + ballrad, 0.0) + max(-flr + ballrad, 0.0) * select(0.0, -1.0, -flr + ballrad > 0.0), 0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0) > 0.000000000000000000000000000001) / (2.0 * (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) + 1.0 - select(0.0, 1.0, (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) > 0.0))))) + select(clamp(clamp(gsl_remap_7(vec3<f32>((p - vector_dirZ * height).x * cos(time * 0.5) - (p - vector_dirZ * height).z * sin(time * 0.5), (p - vector_dirZ * height).y, (p - vector_dirZ * height).z * cos(time * 0.5) + (p - vector_dirZ * height).x * sin(time * 0.5)), gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex) * 1.0, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)) * 1.0, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), gsl_remap_4(p, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex), gsl_remap_5(p, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex) < gsl_remap_6(p, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex)) * max(1.0 - (-(select(0.0, select(-0.0, -1.0, -balls > -flr), max(-balls, -flr) < 0.000000000000000000000000000001 - ballrad) + select(0.0, select(0.0, -1.0, -balls + ballrad > 0.0) * max(-balls + ballrad, 0.0) + max(-balls + ballrad, 0.0) * select(0.0, -1.0, -balls + ballrad > 0.0) + select(0.0, -0.0, -flr + ballrad > 0.0) * max(-flr + ballrad, 0.0) + max(-flr + ballrad, 0.0) * select(0.0, -0.0, -flr + ballrad > 0.0), 0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0) > 0.000000000000000000000000000001) / (2.0 * (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) + 1.0 - select(0.0, 1.0, (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) > 0.0))))) + -(select(0.0, select(-1.0, -0.0, -balls > -flr), max(-balls, -flr) < 0.000000000000000000000000000001 - ballrad) + select(0.0, select(0.0, -0.0, -balls + ballrad > 0.0) * max(-balls + ballrad, 0.0) + max(-balls + ballrad, 0.0) * select(0.0, -0.0, -balls + ballrad > 0.0) + select(0.0, -1.0, -flr + ballrad > 0.0) * max(-flr + ballrad, 0.0) + max(-flr + ballrad, 0.0) * select(0.0, -1.0, -flr + ballrad > 0.0), 0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0) > 0.000000000000000000000000000001) / (2.0 * (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) + 1.0 - select(0.0, 1.0, (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) > 0.0)))))), 0.0)) / max(-(select(0.0, select(-0.0, -1.0, -balls > -flr), max(-balls, -flr) < 0.000000000000000000000000000001 - ballrad) + select(0.0, select(0.0, -1.0, -balls + ballrad > 0.0) * max(-balls + ballrad, 0.0) + max(-balls + ballrad, 0.0) * select(0.0, -1.0, -balls + ballrad > 0.0) + select(0.0, -0.0, -flr + ballrad > 0.0) * max(-flr + ballrad, 0.0) + max(-flr + ballrad, 0.0) * select(0.0, -0.0, -flr + ballrad > 0.0), 0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0) > 0.000000000000000000000000000001) / (2.0 * (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) + 1.0 - select(0.0, 1.0, (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) > 0.0))))) + -(select(0.0, select(-1.0, -0.0, -balls > -flr), max(-balls, -flr) < 0.000000000000000000000000000001 - ballrad) + select(0.0, select(0.0, -0.0, -balls + ballrad > 0.0) * max(-balls + ballrad, 0.0) + max(-balls + ballrad, 0.0) * select(0.0, -0.0, -balls + ballrad > 0.0) + select(0.0, -1.0, -flr + ballrad > 0.0) * max(-flr + ballrad, 0.0) + max(-flr + ballrad, 0.0) * select(0.0, -1.0, -flr + ballrad > 0.0), 0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0) > 0.000000000000000000000000000001) / (2.0 * (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) + 1.0 - select(0.0, 1.0, (sqrt(max(0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0), 0.000000000000000000000000000001)) > 0.0))))), 1.0), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), 1.0);
+    let gsl_tmp_13 = select(0.0, -0.0, -balls + ballrad > 0.0);
+    let gsl_tmp_14 = select(0.0, -1.0, -flr + ballrad > 0.0);
+    let gsl_tmp_12 = 0.0 + max(-balls + ballrad, 0.0) * max(-balls + ballrad, 0.0) + max(-flr + ballrad, 0.0) * max(-flr + ballrad, 0.0);
+    let gsl_tmp_15 = -(select(0.0, select(-1.0, -0.0, -balls > -flr), max(-balls, -flr) < 0.000000000000000000000000000001 - ballrad) + select(0.0, gsl_tmp_13 * max(-balls + ballrad, 0.0) + max(-balls + ballrad, 0.0) * gsl_tmp_13 + gsl_tmp_14 * max(-flr + ballrad, 0.0) + max(-flr + ballrad, 0.0) * gsl_tmp_14, gsl_tmp_12 > 0.000000000000000000000000000001) / (2.0 * (sqrt(max(gsl_tmp_12, 0.000000000000000000000000000001)) + 1.0 - select(0.0, 1.0, (sqrt(max(gsl_tmp_12, 0.000000000000000000000000000001)) > 0.0)))));
+    return vec4<f32>(clamp((gsl_tmp_11 * gsl_tmp_10 + gsl_remap_4(p, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex) * gsl_tmp_15 + select(gsl_tmp_11, gsl_remap_4(p, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex), gsl_remap_5(p, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex) < gsl_remap_6(p, gsl_param_3_27, gsl_param_4_24, time, vector_dirZ, color_viridisData, color_gray, color_lightGray, noiseTex)) * max(1.0 - (gsl_tmp_10 + gsl_tmp_15), 0.0)) / max(gsl_tmp_10 + gsl_tmp_15, 1.0), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), 1.0);
   }
   return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }

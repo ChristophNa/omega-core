@@ -82,6 +82,13 @@ from `1.0.0` onward).
   directly from GCS (`gs://gcl-test-475901-omega-core-ci-artifacts/omega-core/`).
 ### Fixed
 
+- **Colour and material fields that grew exponentially when compiled**: an uncoloured `ellipsoid`
+  unioned with two or more coloured (or material) shapes took the assembler past 2 GB in about a
+  second. The union's field is differentiated through `quadricDistance`'s chained Newton steps,
+  which share subexpressions; `flattenRemaps` (`internal/assembler/property/color.go`) now
+  rewrites each shared operand once, and `LowerReturnProperties` hoists a field's shared nodes into
+  a synthesized function's locals as it already did for return derivatives, so the linker and type
+  passes no longer walk them once per path.
 - **Export panel's image size row**: the 1×, 2× and 4× buttons show only for `Image (PNG)`; they showed
   for every format.
 - **Preserved `Operand.UiControl` and source spans when inlining nested calls inside multi-return functions**:

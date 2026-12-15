@@ -88,9 +88,9 @@ fn gsl_remap_4(p: vec3<f32>) -> vec3<f32> {
 fn gsl_remap_5(p: vec3<f32>) -> vec3<f32> {
   var gsl_simpleValue = vec3<f32>(0.9621, 0.9654, 0.9658);
   if (gsl_simpleDetail > 0.0) {
-    let gsl_tmp_22 = 6.2831855 * p.z / 1.0;
-    let gsl_tmp_21 = max(length(p.xy), 0.2);
-    gsl_simpleValue = mix(gsl_simpleValue, color_mixOklab__lift2(clamp(-(-min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_22) * p.x / gsl_tmp_21 + sin(gsl_tmp_22) * p.y / gsl_tmp_21, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy))))) / 0.5412659, 0.0, 1.0) * (1.0 - gsl_dispDrawn), vec3<f32>(0.9730641, -0.0008192823, -0.0003939752), vec3<f32>(-0.5195752, 0.00047220706, 0.00022707127)), gsl_simpleDetail);
+    let gsl_tmp_34 = 6.2831855 * p.z / 1.0;
+    let gsl_tmp_33 = max(length(p.xy), 0.2);
+    gsl_simpleValue = mix(gsl_simpleValue, color_mixOklab__lift2(clamp(-(-min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_34) * p.x / gsl_tmp_33 + sin(gsl_tmp_34) * p.y / gsl_tmp_33, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy))))) / 0.5412659, 0.0, 1.0) * (1.0 - gsl_dispDrawn), vec3<f32>(0.9730641, -0.0008192823, -0.0003939752), vec3<f32>(-0.5195752, 0.00047220706, 0.00022707127)), gsl_simpleDetail);
   }
   return gsl_simpleValue;
 }
@@ -98,9 +98,9 @@ fn gsl_remap_5(p: vec3<f32>) -> vec3<f32> {
 fn gsl_remap_6(p: vec3<f32>) -> vec3<f32> {
   var gsl_simpleValue = vec3<f32>(0.9621, 0.9654, 0.9658);
   if (gsl_simpleDetail > 0.0) {
-    let gsl_tmp_24 = 6.2831855 * p.z / 1.0;
-    let gsl_tmp_23 = max(length(p.xy), 0.2);
-    gsl_simpleValue = mix(gsl_simpleValue, color_mixOklab__lift2(clamp(-(-min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_24) * p.x / gsl_tmp_23 + sin(gsl_tmp_24) * p.y / gsl_tmp_23, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy))))) / 0.5412659, 0.0, 1.0) * (1.0 - gsl_dispDrawn), vec3<f32>(0.9730641, -0.0008192823, -0.0003939752), vec3<f32>(-0.5195752, 0.00047220706, 0.00022707127)), gsl_simpleDetail);
+    let gsl_tmp_36 = 6.2831855 * p.z / 1.0;
+    let gsl_tmp_35 = max(length(p.xy), 0.2);
+    gsl_simpleValue = mix(gsl_simpleValue, color_mixOklab__lift2(clamp(-(-min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_36) * p.x / gsl_tmp_35 + sin(gsl_tmp_36) * p.y / gsl_tmp_35, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy))))) / 0.5412659, 0.0, 1.0) * (1.0 - gsl_dispDrawn), vec3<f32>(0.9730641, -0.0008192823, -0.0003939752), vec3<f32>(-0.5195752, 0.00047220706, 0.00022707127)), gsl_simpleDetail);
   }
   return gsl_simpleValue;
 }
@@ -126,39 +126,39 @@ fn gsl_remap_10(p: vec3<f32>) -> vec4<f32> {
 }
 
 fn gsl_remap_11(p: vec3<f32>) -> vec4<f32> {
-  let gsl_tmp_26 = 6.2831855 * p.z / 1.0;
-  let gsl_tmp_25 = max(length(p.xy), 0.2);
-  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_26) * p.x / gsl_tmp_25 + sin(gsl_tmp_26) * p.y / gsl_tmp_25, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[0];
+  let gsl_tmp_40 = 6.2831855 * p.z / 1.0;
+  let gsl_tmp_39 = max(length(p.xy), 0.2);
+  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_40) * p.x / gsl_tmp_39 + sin(gsl_tmp_40) * p.y / gsl_tmp_39, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[0];
 }
 
 fn gsl_remap_12(p: vec3<f32>) -> vec4<f32> {
-  let gsl_tmp_28 = 6.2831855 * p.z / 1.0;
-  let gsl_tmp_27 = max(length(p.xy), 0.2);
-  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_28) * p.x / gsl_tmp_27 + sin(gsl_tmp_28) * p.y / gsl_tmp_27, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[1];
+  let gsl_tmp_42 = 6.2831855 * p.z / 1.0;
+  let gsl_tmp_41 = max(length(p.xy), 0.2);
+  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_42) * p.x / gsl_tmp_41 + sin(gsl_tmp_42) * p.y / gsl_tmp_41, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[1];
 }
 
 fn gsl_remap_13(p: vec3<f32>) -> vec4<f32> {
-  let gsl_tmp_30 = 6.2831855 * p.z / 1.0;
-  let gsl_tmp_29 = max(length(p.xy), 0.2);
-  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_30) * p.x / gsl_tmp_29 + sin(gsl_tmp_30) * p.y / gsl_tmp_29, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[2];
+  let gsl_tmp_44 = 6.2831855 * p.z / 1.0;
+  let gsl_tmp_43 = max(length(p.xy), 0.2);
+  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_44) * p.x / gsl_tmp_43 + sin(gsl_tmp_44) * p.y / gsl_tmp_43, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[2];
 }
 
 fn gsl_remap_14(p: vec3<f32>) -> vec4<f32> {
-  let gsl_tmp_32 = 6.2831855 * p.z / 1.0;
-  let gsl_tmp_31 = max(length(p.xy), 0.2);
-  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_32) * p.x / gsl_tmp_31 + sin(gsl_tmp_32) * p.y / gsl_tmp_31, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[0];
+  let gsl_tmp_47 = 6.2831855 * p.z / 1.0;
+  let gsl_tmp_46 = max(length(p.xy), 0.2);
+  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_47) * p.x / gsl_tmp_46 + sin(gsl_tmp_47) * p.y / gsl_tmp_46, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[0];
 }
 
 fn gsl_remap_15(p: vec3<f32>) -> vec4<f32> {
-  let gsl_tmp_34 = 6.2831855 * p.z / 1.0;
-  let gsl_tmp_33 = max(length(p.xy), 0.2);
-  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_34) * p.x / gsl_tmp_33 + sin(gsl_tmp_34) * p.y / gsl_tmp_33, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[1];
+  let gsl_tmp_49 = 6.2831855 * p.z / 1.0;
+  let gsl_tmp_48 = max(length(p.xy), 0.2);
+  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_49) * p.x / gsl_tmp_48 + sin(gsl_tmp_49) * p.y / gsl_tmp_48, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[1];
 }
 
 fn gsl_remap_16(p: vec3<f32>) -> vec4<f32> {
-  let gsl_tmp_36 = 6.2831855 * p.z / 1.0;
-  let gsl_tmp_35 = max(length(p.xy), 0.2);
-  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_36) * p.x / gsl_tmp_35 + sin(gsl_tmp_36) * p.y / gsl_tmp_35, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[2];
+  let gsl_tmp_51 = 6.2831855 * p.z / 1.0;
+  let gsl_tmp_50 = max(length(p.xy), 0.2);
+  return material_withDisplacement(mat4x4<f32>(vec4<f32>(0.4, 1.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0)), -min(max(0.5412659 - clamp((acos(clamp(cos(gsl_tmp_51) * p.x / gsl_tmp_50 + sin(gsl_tmp_51) * p.y / gsl_tmp_50, -1.0, 1.0)) / 3.1415927 * 0.5 - 0.0625) * 1.7320508, 0.0, 0.5412659), 0.0), max(0.0, 0.5 * min(min(8.0 - p.z, p.z - 0.0), 4.082532 - length(p.xy)))))[2];
 }
 
 fn gsl_remap_17(p: vec3<f32>) -> vec4<f32> {
@@ -228,10 +228,22 @@ fn gsl_colorField(p: vec3<f32>, time: f32, gsl_colorIdx: u32) -> vec4<f32> {
   return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }
 fn gsl_materialField(p: vec3<f32>, time: f32, gsl_materialIdx: u32) -> gsl_material {
-  if (gsl_materialIdx == 1u) { let gsl_m = mat4x4<f32>(clamp(gsl_remap_8(vec3<f32>(p.x + 18.0, p.y, p.z - 20.0)) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_9(vec3<f32>(p.x + 18.0, p.y, p.z - 20.0)) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_10(vec3<f32>(p.x + 18.0, p.y, p.z - 20.0)) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0); }
-  if (gsl_materialIdx == 2u) { let gsl_m = mat4x4<f32>(clamp(gsl_remap_11(vec3<f32>(p.x, p.y, p.z)) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_12(vec3<f32>(p.x, p.y, p.z)) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_13(vec3<f32>(p.x, p.y, p.z)) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0); }
-  if (gsl_materialIdx == 3u) { let gsl_m = mat4x4<f32>(clamp(gsl_remap_14(vec3<f32>(p.x - 18.0, p.y, p.z)) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_15(vec3<f32>(p.x - 18.0, p.y, p.z)) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_16(vec3<f32>(p.x - 18.0, p.y, p.z)) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0); }
-  if (gsl_materialIdx == 4u) { let gsl_m = mat4x4<f32>(clamp(gsl_remap_17(vec3<f32>(p.x - 18.0, p.y, p.z - 14.0)) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_18(vec3<f32>(p.x - 18.0, p.y, p.z - 14.0)) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_19(vec3<f32>(p.x - 18.0, p.y, p.z - 14.0)) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0); }
+  if (gsl_materialIdx == 1u) {
+    let gsl_tmp_37 = vec3<f32>(p.x + 18.0, p.y, p.z - 20.0);
+    let gsl_m = mat4x4<f32>(clamp(gsl_remap_8(gsl_tmp_37) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_9(gsl_tmp_37) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_10(gsl_tmp_37) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0);
+  }
+  if (gsl_materialIdx == 2u) {
+    let gsl_tmp_38 = vec3<f32>(p.x, p.y, p.z);
+    let gsl_m = mat4x4<f32>(clamp(gsl_remap_11(gsl_tmp_38) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_12(gsl_tmp_38) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_13(gsl_tmp_38) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0);
+  }
+  if (gsl_materialIdx == 3u) {
+    let gsl_tmp_45 = vec3<f32>(p.x - 18.0, p.y, p.z);
+    let gsl_m = mat4x4<f32>(clamp(gsl_remap_14(gsl_tmp_45) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_15(gsl_tmp_45) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_16(gsl_tmp_45) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0);
+  }
+  if (gsl_materialIdx == 4u) {
+    let gsl_tmp_52 = vec3<f32>(p.x - 18.0, p.y, p.z - 14.0);
+    let gsl_m = mat4x4<f32>(clamp(gsl_remap_17(gsl_tmp_52) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_18(gsl_tmp_52) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_19(gsl_tmp_52) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0);
+  }
   return gsl_material(vec4<f32>(0.5, 0.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
 }
 var<private> gsl_vanishEye: vec4<f32>;
@@ -283,10 +295,14 @@ var<private> gsl_simpleDetail: f32 = 1.0;
 var<private> gsl_dispDrawn: f32 = 0.0;
 
 fn gsl_heights(p: vec3<f32>, time: f32) -> array<vec2<f32>, 4> {
-  let gsl_v0 = clamp(gsl_remap_10(vec3<f32>(p.x + 18.0, p.y, p.z - 20.0)) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0));
-  let gsl_v1 = clamp(gsl_remap_13(vec3<f32>(p.x, p.y, p.z)) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0));
-  let gsl_v2 = clamp(gsl_remap_16(vec3<f32>(p.x - 18.0, p.y, p.z)) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0));
-  let gsl_v3 = clamp(gsl_remap_19(vec3<f32>(p.x - 18.0, p.y, p.z - 14.0)) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0));
+  let gsl_tmp_37 = vec3<f32>(p.x + 18.0, p.y, p.z - 20.0);
+  let gsl_tmp_38 = vec3<f32>(p.x, p.y, p.z);
+  let gsl_tmp_45 = vec3<f32>(p.x - 18.0, p.y, p.z);
+  let gsl_tmp_52 = vec3<f32>(p.x - 18.0, p.y, p.z - 14.0);
+  let gsl_v0 = clamp(gsl_remap_10(gsl_tmp_37) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0));
+  let gsl_v1 = clamp(gsl_remap_13(gsl_tmp_38) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0));
+  let gsl_v2 = clamp(gsl_remap_16(gsl_tmp_45) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0));
+  let gsl_v3 = clamp(gsl_remap_19(gsl_tmp_52) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0));
   return array<vec2<f32>, 4>(vec2<f32>(gsl_v0.z, gsl_v0.w), vec2<f32>(gsl_v1.z, gsl_v1.w), vec2<f32>(gsl_v2.z, gsl_v2.w), vec2<f32>(gsl_v3.z, gsl_v3.w));
 }
 
