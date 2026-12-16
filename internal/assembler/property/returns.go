@@ -40,6 +40,7 @@ func LowerReturnProperties(prog *program.Program) error {
 	if err != nil {
 		return fmt.Errorf("lower material returns: %w", err)
 	}
+	shareFields(prog, colorFields, matFields)
 	if colorFields != nil {
 		lastFile.ColorReturns = colorFields
 	}
@@ -195,4 +196,41 @@ func LowerMaterialReturns(prog *program.Program) error {
 		lastFile.MaterialReturns = matFields
 	}
 	return nil
+}
+
+// shareFields shares each property field as expandReturnDerivs shares a
+// derivative's expansion: the nodes a field reaches more than once become the
+// locals of a function synthesized beside it, and the field calls it. A field
+// is differentiated through every shape its units are combined with — the
+// Newton chain of an uncoloured ellipsoid's quadricDistance, say — and comes
+// back a graph whose shared nodes the passes after this (link, types) would
+// otherwise walk once per path, exponentially many times.
+func shareFields(prog *program.Program, fieldLists ...[]*program.Operand) {
+	pkg := prog.Primary
+	file := pkg.Files[len(pkg.Files)-1]
+	var names *shareNames
+	for _, fields := range fieldLists {
+		for i, field := range fields {
+			if field == nil {
+				continue
+			}
+			if names == nil {
+				exp := &expansion{getImport: prog.GetImport, deps: prog.Dependencies, scopes: map[*program.Package]*pkgScope{}}
+				names = exp.scopeFor(pkg).names
+			}
+			root, locals := sharedLocals(field, names)
+			if len(locals) == 0 {
+				continue
+			}
+			fnName := names.fresh("shared")
+			file.FnTypes = append(file.FnTypes, &program.FnType{
+				Name: fnName,
+				Groups: []*program.FnGroup{{
+					ParamCount: 0,
+					Functions:  []*program.Function{{Assignments: locals, Returns: []*program.Operand{root}}},
+				}},
+			})
+			fields[i] = program.NewFnCall("", fnName, nil, nil, nil)
+		}
+	}
 }
