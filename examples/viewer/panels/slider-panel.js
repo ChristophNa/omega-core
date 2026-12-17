@@ -117,7 +117,13 @@ function sliderStep() {
 const sliderAnim = new Map();
 
 function sliderAnimTick() {
-    if (sliderAnim.size === 0) return;
+    if (stepSliders()) requestAnimationFrame(sliderAnimTick);
+}
+
+// stepSliders sets every running slider to its value at the clock's time, and
+// says whether any is running. A video export calls it before each frame.
+export function stepSliders() {
+    if (sliderAnim.size === 0) return false;
     // Drive the sinusoid from the shared animation clock so the global
     // play/pause control freezes animated sliders the same way it
     // freezes everything else. deps.getAnimTime() returns the time-at-pause
@@ -145,7 +151,7 @@ function sliderAnimTick() {
         }
         deps.setSliderValue(name, v);
     }
-    if (alive) requestAnimationFrame(sliderAnimTick);
+    return alive;
 }
 
 function renderSliderPanel(allSliders, uiControls = []) {

@@ -553,7 +553,11 @@ func (in *inliner) inlineMultiReturnAssignment(
 				if nestedFn != nil && len(nestedFn.Returns) == 1 && in.shouldInlineCall(localFC, nestedFn, nestedPkgPath, currentPkgPath, fileScope) {
 					inlinedNested, err := in.inlineSingleReturn(localFC, nestedFn, fileScope, targetFile, currentPkgPath, nestedPkgPath)
 					if err == nil && inlinedNested != nil {
-						subExpr = inlinedNested
+						subExpr.T = inlinedNested.T
+						subExpr.ConstValues = inlinedNested.ConstValues
+						if subExpr.Type == nil {
+							subExpr.Type = inlinedNested.Type
+						}
 					}
 				}
 			}

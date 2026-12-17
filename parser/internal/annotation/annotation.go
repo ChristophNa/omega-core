@@ -23,21 +23,16 @@ const (
 	// asks for, so there is no control to give a variable one.
 	Frame = "frame"
 
-	// Material and Finish are RECORDED rather than lowered: they are noted on
-	// the package file and the declaration they mark is built unchanged. That
-	// is what lets them mark a function as readily as a constant, which a
-	// lowering cannot, and why they need no target builtin.
+	// Material, Finish, and Surface are surface catalog annotations attached
+	// directly to the Function or Assignment they mark (Function.Surface /
+	// Assignment.Surface). Nothing is lowered for them: the declaration compiles
+	// identically to an unannotated one.
 	Material = "material"
 	Finish   = "finish"
+	Surface  = "surface"
 
-	// Surface is recorded too. It marks an operator preset: an overload of a
-	// function that takes a surface first and returns the modified one, taking
-	// only what a document supplies and baking the operator's other arguments
-	// (doc/material_composition.md, "Design: operators as presets").
-	Surface = "surface"
-
-	// Deprecated is recorded as well. It marks one overload of a function that
-	// is to be removed, and carries what to use instead:
+	// Deprecated marks one overload of a function that is to be removed
+	// (Function.Deprecated), and carries what to use instead:
 	// @deprecated("use transform.rotateZ"). A call to the overload from another
 	// package is reported as a warning; nothing about what it compiles to
 	// changes.
@@ -101,6 +96,20 @@ func UIControlKind(name string) (program.UIControlKind, bool) {
 		return program.UIControlKind_UI_CONTROL_FRAME, true
 	default:
 		return program.UIControlKind_UI_CONTROL_UNSPECIFIED, false
+	}
+}
+
+// SurfaceKind maps a surface catalog annotation name to its protobuf enum value.
+func SurfaceKind(name string) (program.SurfaceKind, bool) {
+	switch name {
+	case Material:
+		return program.SurfaceKind_SURFACE_MATERIAL, true
+	case Finish:
+		return program.SurfaceKind_SURFACE_FINISH, true
+	case Surface:
+		return program.SurfaceKind_SURFACE_PRESET, true
+	default:
+		return program.SurfaceKind_SURFACE_UNSPECIFIED, false
 	}
 }
 

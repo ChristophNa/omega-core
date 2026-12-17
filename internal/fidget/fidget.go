@@ -212,6 +212,10 @@ RenderResult serialize_tape_appearance(const TreeIndex* outputs, size_t count, c
 // message. Neither string is NUL-terminated. Free with render_result_free.
 RenderResult wgsl_to_glsl_es300_json(const uint8_t* wgsl, size_t wgsl_len, const uint8_t* entry, size_t entry_len);
 
+// Parse and validate a WGSL module with naga on CPU. Code 0 means valid; any
+// other code carries a UTF-8 error message. Free with render_result_free.
+RenderResult validate_wgsl(const uint8_t* wgsl, size_t wgsl_len);
+
 // Bridge function defined in fidget_progress.go
 extern void goProgressCallback(unsigned int completed, unsigned int total);
 
@@ -842,6 +846,24 @@ func GLSLES300(wgsl, entryPoint string) (*GLSL, error) {
 		return nil, fmt.Errorf("WGSL to GLSL ES 3.00: %w", err)
 	}
 	return out, nil
+}
+
+// ValidateWGSL parses and validates a WGSL module with naga on CPU. It keeps no
+// state and needs no Lock().
+func ValidateWGSL(wgsl string) error {
+	// A trailing byte, never read, so that an empty string still has an address.
+	src := []byte(wgsl + "\x00")
+	result := C.validate_wgsl((*C.uint8_t)(unsafe.Pointer(&src[0])), C.size_t(len(wgsl)))
+	defer C.render_result_free(result)
+
+	if result.code == 0 {
+		return nil
+	}
+	var data []byte
+	if result.len > 0 {
+		data = C.GoBytes(unsafe.Pointer(result.data), C.int(result.len))
+	}
+	return fmt.Errorf("WGSL validation (%d): %s", result.code, data)
 }
 
 // What one output's appearance takes in the flat array handed to the Rust

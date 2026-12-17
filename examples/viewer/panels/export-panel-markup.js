@@ -6,11 +6,11 @@
 // format: it is a fifth to a sixth the size of the same triangles as binary STL.
 // GLB is the server's to write, so it is dropped without `serverFormats` and
 // disabled while a browser mesher is picked. Image (PNG) path traces the view
-// (`onRenderImage`); a host with no mesher at all (a page `gsl export` wrote)
-// offers it alone. The rows marked export-mesh (Detail, the mesher, Coatings
+// (`onRenderImage`) and Video (MP4) draws it frame by frame (`onExportVideo`); a
+// host with no mesher at all (a page `gsl export` wrote) offers those two alone. The rows marked export-mesh (Detail, the mesher, Coatings
 // and Relief, Clean) are the meshing's: a format that is not meshed (an image,
-// a tape, the web page, audio) hides them. The image's size row shows for the
-// image alone.
+// a video, a tape, the web page, audio) hides them. The image's and the video's
+// size rows show for each alone.
 export const EXPORT_PANEL_MARKUP = `
 <div id="stl-bounds-header">Export <span class="panel-close">&#x2715;</span></div>
 <div class="panel-body">
@@ -20,7 +20,8 @@ export const EXPORT_PANEL_MARKUP = `
             <option value="3mf" title="One file, each body an object in its own color" selected>3MF (color)</option>
             <option value="glb" title="One binary glTF, each body a node in its own color">GLB (color)</option>
             <option value="stl">STL</option>
-            <option value="png" title="Path trace this view to 1024 samples in the background, with the Render panel's lens and switches, and download it as a PNG with a transparent background; not meshed">Image (PNG)</option>
+            <option value="png" title="This view as a PNG: path traced to 1024 samples in the background with a transparent background, or as the viewer draws it, at once; not meshed">Image (PNG)</option>
+            <option value="mp4" title="This view as it plays, from time 0 to the document's @duration, or to the Parameters panel's end time without one, at 30 frames a second with its captions and sound; not meshed">Video (MP4)</option>
             <option value="tape" title="The program's implicit field as an omega tape, for fidget; not meshed">Omega Tape</option>
             <option value="tape-json" title="The same omega tape as indented JSON, to read or diff; not meshed">Omega Tape (JSON)</option>
             <option value="page" title="This viewer and the document as a folder of static web pages, zipped, for any web server; not meshed">Web page (.zip)</option>
@@ -31,12 +32,27 @@ export const EXPORT_PANEL_MARKUP = `
         <label for="export-seconds">Seconds</label>
         <input type="number" id="export-seconds" min="1" max="600" step="1" value="16">
     </div>
+    <div class="field-panel-row export-choice export-image export-image-mode" hidden>
+        <label>Render</label>
+        <div class="resolution-controls" role="group" aria-label="How the image is drawn">
+            <button class="resolution-btn active" type="button" data-image-mode="trace" aria-pressed="true" title="Path trace the view to 1024 samples in the background, with a transparent background">Path traced</button>
+            <button class="resolution-btn" type="button" data-image-mode="drawn" aria-pressed="false" title="The view as the viewer draws it now, at once: the Render panel's tier (Standard for Progressive), with its background, grid, section and captions, without handles or the view cube">As drawn</button>
+        </div>
+    </div>
     <div class="field-panel-row export-choice export-image" hidden>
         <label>Size</label>
         <div class="resolution-controls" role="group" aria-label="Image size">
             <button class="resolution-btn active" type="button" data-image-scale="1" aria-pressed="true" title="The image is the size of the view">1&times;</button>
             <button class="resolution-btn" type="button" data-image-scale="2" aria-pressed="false" title="Twice the view's width and height">2&times;</button>
             <button class="resolution-btn" type="button" data-image-scale="4" aria-pressed="false" title="Four times the view's width and height">4&times;</button>
+        </div>
+    </div>
+    <div class="field-panel-row export-choice export-video" hidden>
+        <label>Size</label>
+        <div class="resolution-controls" role="group" aria-label="Video size">
+            <button class="resolution-btn" type="button" data-video-scale="0.25" aria-pressed="false" title="A quarter of the view's width and height">1/4</button>
+            <button class="resolution-btn" type="button" data-video-scale="0.5" aria-pressed="false" title="Half the view's width and height">1/2</button>
+            <button class="resolution-btn active" type="button" data-video-scale="1" aria-pressed="true" title="The video is the size of the view">1&times;</button>
         </div>
     </div>
     <div class="field-panel-row export-detail export-mesh">

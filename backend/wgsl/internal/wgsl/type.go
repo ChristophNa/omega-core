@@ -236,6 +236,18 @@ func WGSLType(t *program.Type, isBool bool) TypeInfo {
 	}
 
 	if t.Kind == program.TypeKind_MATRIX {
+		// A collection whose elements are themselves matrices (e.g. [m, identityLike(m)]
+		// in matrix.gaussJordan) or nested non-scalar lists is an array of that element
+		// type, not a 2D matCxR<f32> of scalars.
+		if t.ElemType != nil && (t.ElemType.IsMatrix() || (t.ElemType.IsList() && t.ElemType.ElemType != nil && !t.ElemType.ElemType.IsScalar())) {
+			elemType := WGSLType(t.ElemType, false)
+			return TypeInfo{
+				Name:     fmt.Sprintf("array<%s, %d>", elemType.Name, t.Size),
+				ProgType: t,
+				ElemType: &elemType,
+			}
+		}
+
 		cols := int(t.Size)
 		rows := 3
 		if t.ElemType != nil && t.ElemType.Size > 0 {

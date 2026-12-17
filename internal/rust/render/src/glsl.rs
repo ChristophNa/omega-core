@@ -122,6 +122,41 @@ pub unsafe extern "C" fn wgsl_to_glsl_es300_json(
     }
 }
 
+/// Parse and validate a WGSL module with naga on CPU.
+///
+/// The error is naga's own message, with the source excerpt it points at.
+pub fn validate_wgsl_str(wgsl: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map_err(|e| e.emit_to_string(wgsl))?;
+    Ok(())
+}
+
+/// Code 0 means the WGSL module parsed and validated cleanly. Any other code
+/// carries a UTF-8 error message. Free with `render_result_free`.
+///
+/// # Safety
+/// `wgsl` must point to `wgsl_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn validate_wgsl(wgsl: *const u8, wgsl_len: usize) -> RenderResult {
+    if wgsl.is_null() {
+        return message(ERR_ARGUMENT, "validate_wgsl: null argument");
+    }
+    let wgsl = unsafe { std::slice::from_raw_parts(wgsl, wgsl_len) };
+    let Ok(wgsl) = std::str::from_utf8(wgsl) else {
+        return message(ERR_ARGUMENT, "validate_wgsl: not UTF-8");
+    };
+    match std::panic::catch_unwind(|| validate_wgsl_str(wgsl)) {
+        Ok(Ok(())) => build_render_result(Vec::new()),
+        Ok(Err(e)) => message(ERR_SHADER, &e),
+        Err(_) => message(ERR_PANIC, "naga panicked"),
+    }
+}
+
 fn message(code: c_int, text: &str) -> RenderResult {
     RenderResult {
         code,
@@ -234,5 +269,25 @@ fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         crate::render_result_free(r);
         let (code, _) = call(&[0xff, 0xfe], b"fs_main");
         assert_eq!(code, ERR_ARGUMENT);
+    }
+
+    #[test]
+    fn validate_wgsl_accepts_valid_and_rejects_invalid_modules() {
+        validate_wgsl_str(SHADER).expect("valid shader");
+        let err = validate_wgsl_str("fn bad(m: vec4<f32>) -> f32 { return m[0].x; }").unwrap_err();
+        assert!(!err.is_empty());
+
+        let ok = unsafe { validate_wgsl(SHADER.as_ptr(), SHADER.len()) };
+        assert_eq!(ok.code, 0);
+        crate::render_result_free(ok);
+
+        let bad = b"fn f( {";
+        let r = unsafe { validate_wgsl(bad.as_ptr(), bad.len()) };
+        assert_eq!(r.code, ERR_SHADER);
+        crate::render_result_free(r);
+
+        let null_r = unsafe { validate_wgsl(std::ptr::null(), 0) };
+        assert_eq!(null_r.code, ERR_ARGUMENT);
+        crate::render_result_free(null_r);
     }
 }

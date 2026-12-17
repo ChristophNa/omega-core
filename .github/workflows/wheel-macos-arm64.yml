@@ -1,0 +1,28 @@
+name: Wheel (macOS arm64)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths-ignore:
+      - "**.md"
+      - "conductor/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheel-macos-arm64-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheel:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'closed' }}
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: macosx_11_0_arm64
+      runner: macos-15
+      protoc: osx-aarch_64
+      protoc_sha256: 45444963204757fd3e2fbe304bc1fdadfb488d8556ff099c4cc06575eab88976

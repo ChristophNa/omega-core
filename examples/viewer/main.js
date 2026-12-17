@@ -5,7 +5,8 @@ import eventManager from "./ui/event-manager.js";
 import * as host from "./host.js";
 import "./ui/panel-resize.js";
 import "./ui/tooltip.js";
-import { createCaptions } from "./ui/captions.js";
+import { createCaptions, drawCaptions } from "./ui/captions.js";
+import { holdInput } from "./ui/hold-input.js";
 import {
     updateShader,
     setParts,
@@ -60,6 +61,9 @@ import {
     setCpuProgress,
     setCompileFailed,
     renderImage,
+    exportVideo,
+    exportStill,
+    cancelVideo,
 } from "./render/viewer.js";
 import {
     initEditor,
@@ -90,9 +94,9 @@ import {
     setTabNames,
 } from "./editor/editor-tab.js";
 import { initHelpPanel } from "./docs/help-panel.js";
-import { initSliderPanel, renderSliderPanel, sliderAnimTick, previewColor } from "./panels/slider-panel.js";
+import { initSliderPanel, renderSliderPanel, sliderAnimTick, stepSliders, previewColor } from "./panels/slider-panel.js";
 import { initMeshImport, useBrowserMeshing as useImportMeshing } from "./panels/mesh-import.js";
-import { initExportPanel, setAudioAvailable, useBrowserMeshing as useExportMeshing } from "./panels/export-panel.js";
+import { initExportPanel, setAudioAvailable, setVideoAvailable, useBrowserMeshing as useExportMeshing } from "./panels/export-panel.js";
 import { initBodyPanel, setBodies, pickBody, materialVariables, getVisibleBodies, getBodyStates } from "./panels/body-panel.js";
 
 const clientId = (typeof crypto !== "undefined" && crypto.randomUUID)
@@ -406,6 +410,11 @@ function detectShapeCount(wgslCode) {
 }
 
 const setCaptions = createCaptions(document.getElementById("canvas-container"), getAnimTime);
+// The document's captions, its @duration in seconds (0 for none) and whether it
+// has sound, for a video of it.
+let documentCaptions = [];
+let documentSeconds = 0;
+let documentHasSound = false;
 
 eventManager.addListener("canvas/update-shader", (event) => {
     // A program that returns only audio has nothing to draw: it shows the
@@ -445,7 +454,8 @@ eventManager.addListener("canvas/update-shader", (event) => {
         }
 
         // The document's @caption lines, which the clock shows and hides.
-        setCaptions(event.captions || []);
+        documentCaptions = event.captions || [];
+        setCaptions(documentCaptions);
 
         // The document's @duration, which the Time slider spans and the clock loops on.
         applyDuration(event.duration);
@@ -467,6 +477,7 @@ eventManager.addListener("canvas/update-shader", (event) => {
         // A document the clock changes nothing in has no Time slider or
         // transport, and without sliders or colours either, no Parameters panel.
         showParameters(event.usesTime !== false);
+        setVideoAvailable(event.usesTime !== false);
 
         if (currentTab === "WGSL") {
             suppressDirty = true;
@@ -673,6 +684,100 @@ async function exportAudio(seconds) {
         const msg = err instanceof Error ? err.message : String(err);
         showError(`Audio export failed: ${msg}`, false, true);
         return false;
+    }
+}
+
+// saveVideo exports the view as an MP4 named after the document, from time 0 to
+// the document's @duration, or to the Parameters panel's end time without one.
+// It is the Export panel's Video (MP4) format: called while one runs, it cancels
+// it. onProgress gets the share done, then null when it ends.
+let videoRunning = false;
+async function saveVideo(scale, onProgress) {
+    if (videoRunning) {
+        cancelVideo();
+        return;
+    }
+    const seconds = documentSeconds || parseFloat(animEndTimeInput.value);
+    if (!(seconds > 0)) {
+        showNotification(true, "Set an end time above zero in the Parameters panel, or give the document a @duration");
+        return;
+    }
+    videoRunning = true;
+    const wasRunning = !animPaused;
+    if (wasRunning) setAnimPausedState(true);
+    const release = holdInput(document.getElementById("stl-bounds-panel"));
+    onProgress(0);
+    showNotification(false, "Exporting video. The view is held until it finishes.", true);
+    try {
+        // The canvas draws with the caption font only once it has loaded.
+        if (documentCaptions.length > 0) await document.fonts.load("16px 'Public Sans'");
+        const video = await exportVideo({
+            scale,
+            seconds,
+            sound: documentHasSound ? (s) => audioSystem.renderAudio(s) : undefined,
+            onFrame: stepSliders,
+            drawOver: (ctx, t, px) => drawCaptions(ctx, documentCaptions, t, px),
+            onProgress,
+        });
+        if (!video) {
+            clearNotification();
+            return;
+        }
+        const fileName = documentFileName().replace(/\.gsl$/i, "") + ".mp4";
+        const url = URL.createObjectURL(video.blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showNotification(false, `Exported ${fileName}${video.silent ? " without its sound: this browser cannot encode AAC" : ""}`);
+    } catch (err) {
+        showNotification(true, `Video export failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+        videoRunning = false;
+        release();
+        // Back to the clock's own time.
+        stepSliders();
+        if (wasRunning) setAnimPausedState(false);
+        onProgress(null);
+    }
+}
+
+// saveStill downloads the view as the viewer draws it, at scale times its size, as a
+// PNG named after the document: the Export panel's Image (PNG) As drawn. It is
+// one frame, so there is nothing to cancel. onProgress gets 0, then null when it
+// ends.
+let stillRunning = false;
+async function saveStill(scale, onProgress) {
+    if (stillRunning) return;
+    stillRunning = true;
+    const release = holdInput(document.getElementById("stl-bounds-panel"));
+    onProgress(0);
+    try {
+        if (documentCaptions.length > 0) await document.fonts.load("16px 'Public Sans'");
+        const blob = await exportStill({
+            scale,
+            drawOver: (ctx, t, px) => drawCaptions(ctx, documentCaptions, t, px),
+        });
+        if (!blob) return;
+        const fileName = documentFileName().replace(/\.gsl$/i, "") + ".png";
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showNotification(false, `Exported ${fileName}`);
+    } catch (err) {
+        showNotification(true, `Image export failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+        stillRunning = false;
+        release();
+        onProgress(null);
     }
 }
 
@@ -1172,10 +1277,12 @@ if (host.editable) initExportPanel({
     onExportPage: exportPage,
     onExportAudio: exportAudio,
     onRenderImage: renderImage,
+    onExportVideo: saveVideo,
+    onExportStill: saveStill,
 });
-// A page that compiles nothing meshes nothing, but it path traces its view like any other: its
-// Export panel offers Image (PNG) alone.
-else initExportPanel({ getWorldExtent, onRenderImage: renderImage });
+// A page that compiles nothing meshes nothing, but it draws its view like any other: its
+// Export panel offers Image (PNG) and Video (MP4) alone.
+else initExportPanel({ getWorldExtent, onRenderImage: renderImage, onExportVideo: saveVideo, onExportStill: saveStill });
 
 // The browser's meshers are loaded only for a host that can feed one of them, and handed to the
 // panels that use them: Export, and Imports for its check that a mesh is manifold.
@@ -1425,6 +1532,7 @@ animTimeInput.addEventListener("change", () => {
 // end time as it is and lets the clock run on.
 function applyDuration(duration) {
     const seconds = duration && duration.seconds > 0 ? duration.seconds : 0;
+    documentSeconds = seconds;
     setAnimDuration(seconds);
     if (seconds > 0) {
         animEndTimeInput.value = String(seconds);
@@ -1478,7 +1586,8 @@ eventManager.addListener("canvas/update-audio", (event) => {
     const audioVolumeRow = document.getElementById("audio-volume-row");
     audioVolumeRow.style.display = hasAudio ? "" : "none";
     audioSystem.updateShader(javascript, hasAudio);
-    setAudioAvailable(hasAudio && !!javascript);
+    documentHasSound = hasAudio && !!javascript;
+    setAudioAvailable(documentHasSound);
 });
 
 // ── Section Panel ──

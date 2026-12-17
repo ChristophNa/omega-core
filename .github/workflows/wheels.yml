@@ -1,27 +1,20 @@
 name: Wheels
 
-# The omega-core wheel (python/omega-core): omega-core's gsl, compile and fix for one platform each, compile linked with the
-# render library statically (tool/build-wheel.sh). Each platform's wheel is built on its own runner -- Linux inside
-# the manylinux_2_28 image, so the programs need nothing newer than glibc 2.28 -- then installed and tested on a
-# plain runner of that platform, so a wheel that needs anything the build machine had and a user's does not fails
-# here. Windows (x86_64) is built with MinGW-w64 and Rust's GNU target, since cgo links only GNU-ABI archives, in Git
-# Bash, and tested on a plain Windows runner. Pull requests smoke-test linux/x86_64, macos/arm64 and windows/x86_64;
-# pushes to main, version tags, and manual dispatches build and test all platforms.
+# Release and PyPI publishing workflow for the omega-core Python wheel (python/omega-core).
+#
+# Per-platform CI runs on `main` and pull requests live in wheel-{linux,macos}-{x86_64,arm64}.yml and
+# wheel-windows-x86_64.yml, all sharing ./.github/workflows/_wheel-platform.yml so each platform has its
+# own status badge and independent concurrency/re-runs.
 #
 # Publishing is explicit, never a merge: pushing a tag v<version> whose version is the toolchain's
-# (internal/version/version.go), or running the workflow on main with `publish` set (which tags the commit
-# v<version> itself), publishes the wheels to PyPI through trusted publishing (the `pypi` environment; no token is
-# stored). PyPI must list this repository and workflow as omega-core's trusted publisher first.
+# (internal/version/version.go), or running this workflow on main with `publish` set (which tags the
+# commit v<version> itself), builds and tests all five platforms and publishes the wheels to PyPI
+# through trusted publishing (the `pypi` environment; no token is stored). PyPI must list this
+# repository and workflow (`wheels.yml`) as omega-core's trusted publisher first.
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
-    paths-ignore:
-      - "**.md"
-      - "conductor/**"
   workflow_dispatch:
     inputs:
       publish:
@@ -33,190 +26,63 @@ permissions:
   contents: read
 
 concurrency:
-  group: wheels-${{ github.event.pull_request.number || github.ref }}
+  group: wheels-release-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  plan:
-    name: Plan Matrix
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'closed' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      build_matrix: ${{ steps.matrices.outputs.build_matrix }}
-      test_matrix: ${{ steps.matrices.outputs.test_matrix }}
-    steps:
-      - id: matrices
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            cat <<'EOF' >> "$GITHUB_OUTPUT"
-          build_matrix={"include":[{"tag":"macosx_11_0_arm64","runner":"macos-15","protoc":"osx-aarch_64","protoc_sha256":"45444963204757fd3e2fbe304bc1fdadfb488d8556ff099c4cc06575eab88976"},{"tag":"manylinux_2_28_x86_64","runner":"ubuntu-latest","container":"quay.io/pypa/manylinux_2_28_x86_64","protoc":"linux-x86_64","protoc_sha256":"a45cda0989c17dd950db55f6fbe1e5814c50fda08e87aa422980ac1f89dddbbc"},{"tag":"win_amd64","runner":"windows-2025","protoc":"win64","protoc_sha256":"d1cede9e308cc3eb072392af1c02ccae4bdd3d2f374ec2970dbd8cdfdaa91363"}]}
-          test_matrix={"include":[{"runner":"ubuntu-latest","python":"3.14","tag":"manylinux_2_28_x86_64"},{"runner":"macos-15","python":"3.12","tag":"macosx_11_0_arm64"},{"runner":"windows-2025","python":"3.12","tag":"win_amd64"}]}
-          EOF
-          else
-            cat <<'EOF' >> "$GITHUB_OUTPUT"
-          build_matrix={"include":[{"tag":"macosx_11_0_arm64","runner":"macos-15","protoc":"osx-aarch_64","protoc_sha256":"45444963204757fd3e2fbe304bc1fdadfb488d8556ff099c4cc06575eab88976"},{"tag":"macosx_11_0_x86_64","runner":"macos-15-intel","protoc":"osx-x86_64","protoc_sha256":"3580c2d115fccb5b0239960c8f70f8da14787b1973a46b2f39c315ad71c11e01"},{"tag":"manylinux_2_28_x86_64","runner":"ubuntu-latest","container":"quay.io/pypa/manylinux_2_28_x86_64","protoc":"linux-x86_64","protoc_sha256":"a45cda0989c17dd950db55f6fbe1e5814c50fda08e87aa422980ac1f89dddbbc"},{"tag":"manylinux_2_28_aarch64","runner":"ubuntu-24.04-arm","container":"quay.io/pypa/manylinux_2_28_aarch64","protoc":"linux-aarch_64","protoc_sha256":"36b518ac14d90351cc6598228ed2bbe5afe4e357b1af470b07e0ec1609875de2"},{"tag":"win_amd64","runner":"windows-2025","protoc":"win64","protoc_sha256":"d1cede9e308cc3eb072392af1c02ccae4bdd3d2f374ec2970dbd8cdfdaa91363"}]}
-          test_matrix={"include":[{"runner":"ubuntu-24.04","python":"3.9","tag":"manylinux_2_28_x86_64"},{"runner":"ubuntu-latest","python":"3.14","tag":"manylinux_2_28_x86_64"},{"runner":"ubuntu-24.04-arm","python":"3.12","tag":"manylinux_2_28_aarch64"},{"runner":"macos-15-intel","python":"3.12","tag":"macosx_11_0_x86_64"},{"runner":"macos-15","python":"3.12","tag":"macosx_11_0_arm64"},{"runner":"windows-2025","python":"3.12","tag":"win_amd64"}]}
-          EOF
-          fi
+  linux_x86_64:
+    name: Linux x86_64
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: manylinux_2_28_x86_64
+      runner: ubuntu-latest
+      container: quay.io/pypa/manylinux_2_28_x86_64
+      protoc: linux-x86_64
+      protoc_sha256: a45cda0989c17dd950db55f6fbe1e5814c50fda08e87aa422980ac1f89dddbbc
+      test_matrix: '{"include":[{"runner":"ubuntu-24.04","python":"3.9"},{"runner":"ubuntu-latest","python":"3.14"}]}'
 
-  build:
-    name: Build (${{ matrix.tag }})
-    needs: plan
-    runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.plan.outputs.build_matrix) }}
-    env:
-      OMEGA_CORE_TAG: ${{ matrix.tag }}
-    defaults:
-      run:
-        shell: bash  # Git Bash on Windows, where the default is PowerShell
-    steps:
-      - name: Linux image tools on PATH (Python, cargo)
-        if: matrix.container
-        run: |
-          echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      # The runner's git converts line endings to CRLF, which bash scripts and the viewer's files must not have, and
-      # the C++ libraries' paths run long.
-      - name: Windows git settings
-        if: runner.os == 'Windows'
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.longpaths true
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - name: Trust the checkout (the wheel's manifest names its commit)
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-python@v7
-        if: ${{ !matrix.container }}
-        with:
-          python-version: "3.12"
-      # cgo links only GNU-ABI archives, so Windows builds everything with MinGW-w64: its compilers and CMake and
-      # Ninja first on PATH, and Rust's x86_64-pc-windows-gnu as the default toolchain.
-      - uses: msys2/setup-msys2@v2
-        if: runner.os == 'Windows'
-        id: msys2
-        with:
-          msystem: MINGW64
-          update: false
-          install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-binutils
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-lld
-      - name: Windows toolchain (MinGW-w64, Rust GNU host, python3)
-        if: runner.os == 'Windows'
-        env:
-          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
-        run: |
-          echo "${MSYS2_LOCATION}\\mingw64\\bin" >> "$GITHUB_PATH"  # a Windows path, as the runner reads it
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-          rustup default stable-x86_64-pc-windows-gnu
-          { echo "CMAKE_GENERATOR=Ninja"; echo "CC=gcc"; echo "CXX=g++"; } >> "$GITHUB_ENV"
-          # tool/build-wheel.sh and the steps below call python3; it must be setup-python's.
-          python="$(command -v python)"
-          python="${python%.exe}.exe"
-          test -e "${python%python.exe}python3.exe" || cp "$python" "${python%python.exe}python3.exe"
-          python3 --version
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/go-build
-          key: go-build-wheel-${{ matrix.tag }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-build-wheel-${{ matrix.tag }}-${{ hashFiles('go.sum') }}-
-      - name: Rust and CMake
-        run: |
-          command -v cargo || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          command -v cmake || python3 -m pip install cmake
-          python3 -m pip install build
-          cargo --version; cmake --version | head -1; go version; python3 --version
-      # tape-core's build compiles backend/tape/tape.proto with prost-build, which runs protoc: the release's own
-      # binary, pinned and checked.
-      - name: Restore protoc cache
-        id: protoc-cache
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/protoc
-          key: protoc-35.0-${{ matrix.protoc }}
-      - name: Install protoc
-        if: steps.protoc-cache.outputs.cache-hit != 'true'
-        env:
-          PROTOC_VERSION: "35.0"
-          PROTOC_ASSET: ${{ matrix.protoc }}
-          PROTOC_SHA256: ${{ matrix.protoc_sha256 }}
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/protoc.zip" \
-            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-${PROTOC_ASSET}.zip"
-          python3 -c 'import hashlib, sys; d = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(); sys.exit(None if d == sys.argv[2] else f"protoc sha256 {d}, pinned {sys.argv[2]}")' "$RUNNER_TEMP/protoc.zip" "$PROTOC_SHA256"
-          python3 -m zipfile -e "$RUNNER_TEMP/protoc.zip" "$RUNNER_TEMP/protoc"
-          chmod +x "$RUNNER_TEMP"/protoc/bin/protoc*
-      - name: Configure protoc
-        run: |
-          protoc="$RUNNER_TEMP/protoc/bin/protoc"
-          if [ "$RUNNER_OS" = Windows ]; then protoc="$protoc.exe"; fi
-          echo "PROTOC=$protoc" >> "$GITHUB_ENV"
-          "$protoc" --version
-      - name: The submodules' revisions (the cache key)
-        id: submodules
-        run: echo "hash=$(git ls-tree -r HEAD | awk '$2 == "commit"' | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/static
-          key: static-${{ matrix.tag }}-${{ hashFiles('**/Cargo.lock') }}-${{ steps.submodules.outputs.hash }}
-          restore-keys: static-${{ matrix.tag }}-${{ hashFiles('**/Cargo.lock') }}-
-      - name: Build the programs and the wheel
-        run: tool/build-wheel.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheel-${{ matrix.tag }}
-          path: dist/*.whl
-          if-no-files-found: error
+  linux_arm64:
+    name: Linux arm64
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: manylinux_2_28_aarch64
+      runner: ubuntu-24.04-arm
+      container: quay.io/pypa/manylinux_2_28_aarch64
+      protoc: linux-aarch_64
+      protoc_sha256: 36b518ac14d90351cc6598228ed2bbe5afe4e357b1af470b07e0ec1609875de2
+      test_matrix: '{"include":[{"runner":"ubuntu-24.04-arm","python":"3.12"}]}'
 
-  test:
-    name: Test (${{ matrix.runner }}, Python ${{ matrix.python }})
-    needs: [plan, build]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.plan.outputs.test_matrix) }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v8
-        with:
-          name: wheel-${{ matrix.tag }}
-          path: dist
-      # pip takes the one wheel this platform can install, from the built ones alone.
-      - name: Install this platform's wheel
-        run: |
-          python -m pip install --only-binary :all: --no-index --find-links dist omega-core
-          python -m pip install pytest
-      - name: Test it
-        working-directory: python/omega-core
-        run: python -m pytest -q tests
+  macos_x86_64:
+    name: macOS x86_64
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: macosx_11_0_x86_64
+      runner: macos-15-intel
+      protoc: osx-x86_64
+      protoc_sha256: 3580c2d115fccb5b0239960c8f70f8da14787b1973a46b2f39c315ad71c11e01
+
+  macos_arm64:
+    name: macOS arm64
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: macosx_11_0_arm64
+      runner: macos-15
+      protoc: osx-aarch_64
+      protoc_sha256: 45444963204757fd3e2fbe304bc1fdadfb488d8556ff099c4cc06575eab88976
+
+  windows_x86_64:
+    name: Windows x86_64
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: win_amd64
+      runner: windows-2025
+      protoc: win64
+      protoc_sha256: d1cede9e308cc3eb072392af1c02ccae4bdd3d2f374ec2970dbd8cdfdaa91363
+      test_matrix: '{"include":[{"runner":"windows-2025","python":"3.12"}]}'
 
   publish:
     name: Publish to PyPI
-    needs: [build, test]
+    needs: [linux_x86_64, linux_arm64, macos_x86_64, macos_arm64, windows_x86_64]
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')

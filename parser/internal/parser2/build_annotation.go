@@ -16,15 +16,13 @@ func buildAnnotatedDeclaration(buildScope scope.BuilderScope, decl *AnnotatedDec
 	// Invariant: decl.Annotation is guaranteed non-nil by parser grammar ("@@").
 	annotName := decl.Annotation.Name
 
-	// The recorded annotations come first, because they are the only ones that
-	// can mark a function declaration and so cannot pass the assignment
-	// assertion below. Nothing is lowered for them: they are noted on the file
-	// and the declaration is built exactly as it would be unannotated.
+	// Function- and declaration-level catalog annotations come first, because
+	// they can mark function declarations and never wrap an expression.
 	if annotName == annotation.Deprecated {
 		return buildDeprecatedDeclaration(buildScope, decl)
 	}
-	if annotName == annotation.Material || annotName == annotation.Finish || annotName == annotation.Surface {
-		return buildRecordedAnnotation(buildScope, annotName, decl)
+	if surfKind, ok := annotation.SurfaceKind(annotName); ok {
+		return buildSurfaceDeclaration(buildScope, annotName, surfKind, decl)
 	}
 
 	assign, ok := decl.Declaration.(*Assignment)
@@ -268,28 +266,88 @@ func buildDeprecatedDeclaration(buildScope scope.BuilderScope, decl *AnnotatedDe
 	return nil
 }
 
-// buildRecordedAnnotation notes the annotation on the file, then builds the
-// declaration exactly as it would an unannotated one: a recorded annotation
-// never changes what its symbol compiles to.
-func buildRecordedAnnotation(buildScope scope.BuilderScope, kind string, decl *AnnotatedDeclaration) error {
-	symbol, symbolPos, target, err := annotatedSymbol(kind, decl)
-	if err != nil {
-		return err
+// buildSurfaceDeclaration validates @material, @finish, or @surface on a
+// top-level declaration and attaches the Surface directly to the built
+// Function or Assignment.
+func buildSurfaceDeclaration(
+	buildScope scope.BuilderScope,
+	annotName string,
+	surfKind program.SurfaceKind,
+	decl *AnnotatedDeclaration,
+) error {
+	pkgFileScope, ok := unwrapScope(buildScope).(*scope.PkgFileScope)
+	if !ok {
+		return &participle.ParseError{
+			Pos: decl.Pos,
+			Msg: fmt.Sprintf("@%s can only annotate a top-level declaration", annotName),
+		}
 	}
-	if err := annotation.ValidateTarget(kind, target); err != nil {
-		return &participle.ParseError{Pos: decl.Pos, Msg: err.Error()}
+
+	switch inner := decl.Declaration.(type) {
+	case *NamedFunction:
+		if err := annotation.ValidateTarget(annotName, annotation.TargetFunction); err != nil {
+			return &participle.ParseError{Pos: decl.Pos, Msg: err.Error()}
+		}
+		if err := annotation.ValidateArgCount(annotName, len(decl.Annotation.Args)); err != nil {
+			return &participle.ParseError{Pos: decl.Annotation.Pos, Msg: err.Error()}
+		}
+		fnScope, err := buildFunction(buildScope, inner)
+		if err != nil {
+			return err
+		}
+		fnScope.SetSurface(makeSurface(decl.Pos, inner.Pos, string(inner.Name), surfKind))
+		return nil
+
+	case *Assignment:
+		if len(inner.Names.Names) != 1 {
+			return &participle.ParseError{
+				Pos: decl.Pos,
+				Msg: fmt.Sprintf("@%s annotates a single name, got %d", annotName, len(inner.Names.Names)),
+			}
+		}
+		name := inner.Names.Names[0].Name
+		if annotName == annotation.Material {
+			return &participle.ParseError{
+				Pos: decl.Pos,
+				Msg: fmt.Sprintf(
+					"@%s %q is a constant: a material is a record and its colour together, so an "+
+						"@%s is a function returning both (\"%s() { return material.make(...), "+
+						"[r, g, b]; }\"). A record with no albedo is a @%s",
+					annotName, name, annotation.Material, name, annotation.Finish),
+			}
+		}
+		if err := annotation.ValidateTarget(annotName, annotation.TargetAssignment); err != nil {
+			return &participle.ParseError{Pos: decl.Pos, Msg: err.Error()}
+		}
+		if err := annotation.ValidateArgCount(annotName, len(decl.Annotation.Args)); err != nil {
+			return &participle.ParseError{Pos: decl.Annotation.Pos, Msg: err.Error()}
+		}
+		if err := buildAssignment(buildScope, inner, nil); err != nil {
+			return err
+		}
+		// Invariant: buildAssignment succeeded on pkgFileScope and appended the
+		// new Assignment at the tail of pkgFileScope.File.Assignments.
+		assigns := pkgFileScope.File.Assignments
+		assigns[len(assigns)-1].Surface = makeSurface(decl.Pos, inner.Names.Names[0].Pos, name, surfKind)
+		return nil
+
+	default:
+		return &participle.ParseError{
+			Pos: decl.Pos,
+			Msg: fmt.Sprintf("@%s can only annotate a variable assignment or a function declaration", annotName),
+		}
 	}
-	if err := annotation.ValidateArgCount(kind, len(decl.Annotation.Args)); err != nil {
-		return &participle.ParseError{Pos: decl.Annotation.Pos, Msg: err.Error()}
-	}
+}
+
+func makeSurface(atPos, symbolPos lexer.Position, symbol string, kind program.SurfaceKind) *program.Surface {
 	end := posToLocation(symbolPos)
 	end.Column += int32(len(symbol))
 	end.Offset += int32(len(symbol))
-	ann := &program.Annotation{Kind: kind, Symbol: symbol, Start: posToLocation(decl.Pos), End: end}
-	if err := buildScope.AddAnnotation(ann); err != nil {
-		return &participle.ParseError{Pos: decl.Pos, Msg: err.Error()}
+	return &program.Surface{
+		Start: posToLocation(atPos),
+		End:   end,
+		Kind:  kind,
 	}
-	return buildDeclaration(buildScope, decl.Declaration)
 }
 
 // deprecationMessage is the text of a @deprecated annotation: its one
@@ -326,30 +384,4 @@ func deprecationMessage(a *AnnotationDirective) (string, error) {
 		return "", bad
 	}
 	return message, nil
-}
-
-// annotatedSymbol is the name a recorded annotation marks, where that name
-// sits, and which target it is. An annotation marks a name rather than an
-// arity, so every overload of an annotated function is covered by the one
-// annotation.
-func annotatedSymbol(kind string, decl *AnnotatedDeclaration) (string, lexer.Position, annotation.Target, error) {
-	switch inner := decl.Declaration.(type) {
-	case *Assignment:
-		if len(inner.Names.Names) != 1 {
-			return "", decl.Pos, annotation.TargetAssignment, &participle.ParseError{
-				Pos: decl.Pos,
-				Msg: fmt.Sprintf("@%s annotates a single name, got %d",
-					kind, len(inner.Names.Names)),
-			}
-		}
-		return inner.Names.Names[0].Name, inner.Names.Names[0].Pos, annotation.TargetAssignment, nil
-	case *NamedFunction:
-		return string(inner.Name), inner.Pos, annotation.TargetFunction, nil
-	default:
-		return "", decl.Pos, annotation.TargetExpression, &participle.ParseError{
-			Pos: decl.Pos,
-			Msg: fmt.Sprintf("@%s can only annotate a variable assignment or a function declaration",
-				kind),
-		}
-	}
 }

@@ -1,0 +1,33 @@
+name: Wheel (Linux x86_64)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths-ignore:
+      - "**.md"
+      - "conductor/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheel-linux-x86_64-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheel:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'closed' }}
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: manylinux_2_28_x86_64
+      runner: ubuntu-latest
+      container: quay.io/pypa/manylinux_2_28_x86_64
+      protoc: linux-x86_64
+      protoc_sha256: a45cda0989c17dd950db55f6fbe1e5814c50fda08e87aa422980ac1f89dddbbc
+      test_matrix: >-
+        ${{ github.event_name == 'pull_request'
+          && '{"include":[{"runner":"ubuntu-latest","python":"3.14"}]}'
+          || '{"include":[{"runner":"ubuntu-24.04","python":"3.9"},{"runner":"ubuntu-latest","python":"3.14"}]}' }}

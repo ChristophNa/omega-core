@@ -74,6 +74,12 @@ func TestWGSLType(t *testing.T) {
 	mat6x6WGSL := wgsl.WGSLType(mat6x6, false)
 	assert.Equal(t, "array<array<f32, 6>, 6>", mat6x6WGSL.Name)
 	assert.Equal(t, "array<f32, 6>", mat6x6WGSL.ElemType.Name)
+
+	// Nested matrix collection (e.g. [m, identityLike(m)] in matrix.gaussJordan)
+	pairOfMat4 := program.NewMatrixType(2, mat4)
+	pairOfMat4WGSL := wgsl.WGSLType(pairOfMat4, false)
+	assert.Equal(t, "array<mat4x4<f32>, 2>", pairOfMat4WGSL.Name)
+	assert.Equal(t, "mat4x4<f32>", pairOfMat4WGSL.ElemType.Name)
 }
 
 func TestTypeInfoStruct(t *testing.T) {

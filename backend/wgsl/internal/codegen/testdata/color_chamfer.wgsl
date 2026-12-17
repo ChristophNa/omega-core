@@ -37,7 +37,9 @@ fn gsl_colorField(p: vec3<f32>, time: f32, gsl_colorIdx: u32) -> vec4<f32> {
   if (gsl_colorIdx == 1u) {
     let ball = length(p) - 1.0;
     let box = length(p - vec3<f32>(1.4, 0.0, 0.0)) - 1.0;
-    return vec4<f32>(clamp((gsl_remap(p) * -select((-1.4142135 - (-ball + -box + 0.5) * 0.0) / 2.0, select(-0.0, -1.0, -ball > -box), max(-ball, -box) > (-ball + -box + 0.5) / 1.4142135) + gsl_remap_2(p) * -select((-1.4142135 - (-ball + -box + 0.5) * 0.0) / 2.0, select(-1.0, -0.0, -ball > -box), max(-ball, -box) > (-ball + -box + 0.5) / 1.4142135) + select(gsl_remap(p), gsl_remap_2(p), gsl_remap_3(p) < gsl_remap_4(p)) * max(1.0 - (-select((-1.4142135 - (-ball + -box + 0.5) * 0.0) / 2.0, select(-0.0, -1.0, -ball > -box), max(-ball, -box) > (-ball + -box + 0.5) / 1.4142135) + -select((-1.4142135 - (-ball + -box + 0.5) * 0.0) / 2.0, select(-1.0, -0.0, -ball > -box), max(-ball, -box) > (-ball + -box + 0.5) / 1.4142135)), 0.0)) / max(-select((-1.4142135 - (-ball + -box + 0.5) * 0.0) / 2.0, select(-0.0, -1.0, -ball > -box), max(-ball, -box) > (-ball + -box + 0.5) / 1.4142135) + -select((-1.4142135 - (-ball + -box + 0.5) * 0.0) / 2.0, select(-1.0, -0.0, -ball > -box), max(-ball, -box) > (-ball + -box + 0.5) / 1.4142135), 1.0), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), 1.0);
+    let gsl_tmp_1 = -select((-1.4142135 - (-ball + -box + 0.5) * 0.0) / 2.0, select(-0.0, -1.0, -ball > -box), max(-ball, -box) > (-ball + -box + 0.5) / 1.4142135);
+    let gsl_tmp_2 = -select((-1.4142135 - (-ball + -box + 0.5) * 0.0) / 2.0, select(-1.0, -0.0, -ball > -box), max(-ball, -box) > (-ball + -box + 0.5) / 1.4142135);
+    return vec4<f32>(clamp((gsl_remap(p) * gsl_tmp_1 + gsl_remap_2(p) * gsl_tmp_2 + select(gsl_remap(p), gsl_remap_2(p), gsl_remap_3(p) < gsl_remap_4(p)) * max(1.0 - (gsl_tmp_1 + gsl_tmp_2), 0.0)) / max(gsl_tmp_1 + gsl_tmp_2, 1.0), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), 1.0);
   }
   return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }

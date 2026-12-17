@@ -256,6 +256,58 @@ func (Operation) EnumDescriptor() ([]byte, []int) {
 	return file_program_proto_rawDescGZIP(), []int{0}
 }
 
+type SurfaceKind int32
+
+const (
+	SurfaceKind_SURFACE_UNSPECIFIED SurfaceKind = 0
+	SurfaceKind_SURFACE_MATERIAL    SurfaceKind = 1
+	SurfaceKind_SURFACE_FINISH      SurfaceKind = 2
+	SurfaceKind_SURFACE_PRESET      SurfaceKind = 3
+)
+
+// Enum value maps for SurfaceKind.
+var (
+	SurfaceKind_name = map[int32]string{
+		0: "SURFACE_UNSPECIFIED",
+		1: "SURFACE_MATERIAL",
+		2: "SURFACE_FINISH",
+		3: "SURFACE_PRESET",
+	}
+	SurfaceKind_value = map[string]int32{
+		"SURFACE_UNSPECIFIED": 0,
+		"SURFACE_MATERIAL":    1,
+		"SURFACE_FINISH":      2,
+		"SURFACE_PRESET":      3,
+	}
+)
+
+func (x SurfaceKind) Enum() *SurfaceKind {
+	p := new(SurfaceKind)
+	*p = x
+	return p
+}
+
+func (x SurfaceKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SurfaceKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_program_proto_enumTypes[1].Descriptor()
+}
+
+func (SurfaceKind) Type() protoreflect.EnumType {
+	return &file_program_proto_enumTypes[1]
+}
+
+func (x SurfaceKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SurfaceKind.Descriptor instead.
+func (SurfaceKind) EnumDescriptor() ([]byte, []int) {
+	return file_program_proto_rawDescGZIP(), []int{1}
+}
+
 type UIControlKind int32
 
 const (
@@ -301,11 +353,11 @@ func (x UIControlKind) String() string {
 }
 
 func (UIControlKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_program_proto_enumTypes[1].Descriptor()
+	return file_program_proto_enumTypes[2].Descriptor()
 }
 
 func (UIControlKind) Type() protoreflect.EnumType {
-	return &file_program_proto_enumTypes[1]
+	return &file_program_proto_enumTypes[2]
 }
 
 func (x UIControlKind) Number() protoreflect.EnumNumber {
@@ -314,7 +366,7 @@ func (x UIControlKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UIControlKind.Descriptor instead.
 func (UIControlKind) EnumDescriptor() ([]byte, []int) {
-	return file_program_proto_rawDescGZIP(), []int{1}
+	return file_program_proto_rawDescGZIP(), []int{2}
 }
 
 type MeshSdfKind int32
@@ -350,11 +402,11 @@ func (x MeshSdfKind) String() string {
 }
 
 func (MeshSdfKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_program_proto_enumTypes[2].Descriptor()
+	return file_program_proto_enumTypes[3].Descriptor()
 }
 
 func (MeshSdfKind) Type() protoreflect.EnumType {
-	return &file_program_proto_enumTypes[2]
+	return &file_program_proto_enumTypes[3]
 }
 
 func (x MeshSdfKind) Number() protoreflect.EnumNumber {
@@ -363,7 +415,7 @@ func (x MeshSdfKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use MeshSdfKind.Descriptor instead.
 func (MeshSdfKind) EnumDescriptor() ([]byte, []int) {
-	return file_program_proto_rawDescGZIP(), []int{2}
+	return file_program_proto_rawDescGZIP(), []int{3}
 }
 
 type TypeKind int32
@@ -405,11 +457,11 @@ func (x TypeKind) String() string {
 }
 
 func (TypeKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_program_proto_enumTypes[3].Descriptor()
+	return file_program_proto_enumTypes[4].Descriptor()
 }
 
 func (TypeKind) Type() protoreflect.EnumType {
-	return &file_program_proto_enumTypes[3]
+	return &file_program_proto_enumTypes[4]
 }
 
 func (x TypeKind) Number() protoreflect.EnumNumber {
@@ -418,7 +470,7 @@ func (x TypeKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TypeKind.Descriptor instead.
 func (TypeKind) EnumDescriptor() ([]byte, []int) {
-	return file_program_proto_rawDescGZIP(), []int{3}
+	return file_program_proto_rawDescGZIP(), []int{4}
 }
 
 type Operand struct {
@@ -1005,7 +1057,10 @@ type Assignment struct {
 	// The expression to be evaluated and assigned to the variable(s).
 	Expression *Operand `protobuf:"bytes,4,opt,name=expression,proto3" json:"expression,omitempty"`
 	// Optional range annotation defining slider bounds and period
-	Range         *Range `protobuf:"bytes,5,opt,name=range,proto3" json:"range,omitempty"`
+	Range *Range `protobuf:"bytes,5,opt,name=range,proto3" json:"range,omitempty"`
+	// Optional surface catalog annotation (@finish on a top-level constant).
+	// Recorded here, never lowered: the assignment compiles identically.
+	Surface       *Surface `protobuf:"bytes,6,opt,name=surface,proto3" json:"surface,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1071,6 +1126,13 @@ func (x *Assignment) GetExpression() *Operand {
 func (x *Assignment) GetRange() *Range {
 	if x != nil {
 		return x.Range
+	}
+	return nil
+}
+
+func (x *Assignment) GetSurface() *Surface {
+	if x != nil {
+		return x.Surface
 	}
 	return nil
 }
@@ -1219,45 +1281,33 @@ func (x *Property) GetExpression() *Operand {
 	return nil
 }
 
-// A declaration-level annotation: `@material brass = metal.finish(0.3);`,
-// `@material walnut(axisOrigin, axisDir) { ... }`, or `@finish matte = ...`.
-//
-// Unlike @point and @transform, which the parser lowers into uiPoint and
-// uiTransform calls inside the expression tree, an annotation recorded here
-// stays out of the tree entirely. Nothing in build or codegen has to strip it,
-// and the symbol it names compiles exactly as it would unannotated, so an
-// annotation can mark a function as readily as a constant.
-type Annotation struct {
+// A surface catalog annotation attached to a top-level Function or Assignment:
+// @material, @finish, or @surface. Recorded on the declaration directly, never
+// lowered: the symbol compiles identically to an unannotated declaration.
+type Surface struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The annotation's name without the '@' (e.g. "material").
-	Kind string `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
-	// The top-level symbol the annotation marks: the variable name of an
-	// annotated assignment, or the function name of an annotated function
-	// declaration. Overloads share one entry, because an annotation marks a
-	// name rather than a particular arity.
-	Symbol string `protobuf:"bytes,2,opt,name=symbol,proto3" json:"symbol,omitempty"`
-	// The location containing the '@'
-	Start *Location `protobuf:"bytes,3,opt,name=start,proto3" json:"start,omitempty"`
-	// The location one beyond the last character of the annotated symbol's name
-	End           *Location `protobuf:"bytes,4,opt,name=end,proto3" json:"end,omitempty"`
+	// Source span from '@' through the annotated symbol's name.
+	Start         *Location   `protobuf:"bytes,1,opt,name=start,proto3" json:"start,omitempty"`
+	End           *Location   `protobuf:"bytes,2,opt,name=end,proto3" json:"end,omitempty"`
+	Kind          SurfaceKind `protobuf:"varint,3,opt,name=kind,proto3,enum=program.SurfaceKind" json:"kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *Annotation) Reset() {
-	*x = Annotation{}
+func (x *Surface) Reset() {
+	*x = Surface{}
 	mi := &file_program_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Annotation) String() string {
+func (x *Surface) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Annotation) ProtoMessage() {}
+func (*Surface) ProtoMessage() {}
 
-func (x *Annotation) ProtoReflect() protoreflect.Message {
+func (x *Surface) ProtoReflect() protoreflect.Message {
 	mi := &file_program_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1269,37 +1319,30 @@ func (x *Annotation) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Annotation.ProtoReflect.Descriptor instead.
-func (*Annotation) Descriptor() ([]byte, []int) {
+// Deprecated: Use Surface.ProtoReflect.Descriptor instead.
+func (*Surface) Descriptor() ([]byte, []int) {
 	return file_program_proto_rawDescGZIP(), []int{10}
 }
 
-func (x *Annotation) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
-func (x *Annotation) GetSymbol() string {
-	if x != nil {
-		return x.Symbol
-	}
-	return ""
-}
-
-func (x *Annotation) GetStart() *Location {
+func (x *Surface) GetStart() *Location {
 	if x != nil {
 		return x.Start
 	}
 	return nil
 }
 
-func (x *Annotation) GetEnd() *Location {
+func (x *Surface) GetEnd() *Location {
 	if x != nil {
 		return x.End
 	}
 	return nil
+}
+
+func (x *Surface) GetKind() SurfaceKind {
+	if x != nil {
+		return x.Kind
+	}
+	return SurfaceKind_SURFACE_UNSPECIFIED
 }
 
 // A function type contains one or more function groups all having the same name
@@ -1420,7 +1463,10 @@ type Function struct {
 	// The expressions returned by the function
 	Returns []*Operand `protobuf:"bytes,4,rep,name=returns,proto3" json:"returns,omitempty"`
 	// Deprecation guidance from @deprecated("use ..."), or empty if active.
-	Deprecated    string `protobuf:"bytes,5,opt,name=deprecated,proto3" json:"deprecated,omitempty"`
+	Deprecated string `protobuf:"bytes,5,opt,name=deprecated,proto3" json:"deprecated,omitempty"`
+	// Optional surface catalog annotation (@material, @finish, or @surface) on
+	// this function overload. Recorded here, never lowered.
+	Surface       *Surface `protobuf:"bytes,6,opt,name=surface,proto3" json:"surface,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1488,6 +1534,13 @@ func (x *Function) GetDeprecated() string {
 		return x.Deprecated
 	}
 	return ""
+}
+
+func (x *Function) GetSurface() *Surface {
+	if x != nil {
+		return x.Surface
+	}
+	return nil
 }
 
 // A UI presentation/interaction hint attached to a Parameter or Operand:
@@ -2270,8 +2323,6 @@ type PackageFile struct {
 	// Lowered return property fields parallel to returns on the primary package's last file
 	ColorReturns    []*Operand `protobuf:"bytes,10,rep,name=colorReturns,proto3" json:"colorReturns,omitempty"`
 	MaterialReturns []*Operand `protobuf:"bytes,11,rep,name=materialReturns,proto3" json:"materialReturns,omitempty"`
-	// Declaration-level annotations on this file's top-level declarations
-	Annotations []*Annotation `protobuf:"bytes,12,rep,name=annotations,proto3" json:"annotations,omitempty"`
 	// Lowered spatial gradient (vec3, d/dp) of each return, parallel to returns
 	// on the primary package's last file. Only set when assembly is asked for
 	// analytic gradients; a nil entry is a return the derivative could not go
@@ -2398,13 +2449,6 @@ func (x *PackageFile) GetColorReturns() []*Operand {
 func (x *PackageFile) GetMaterialReturns() []*Operand {
 	if x != nil {
 		return x.MaterialReturns
-	}
-	return nil
-}
-
-func (x *PackageFile) GetAnnotations() []*Annotation {
-	if x != nil {
-		return x.Annotations
 	}
 	return nil
 }
@@ -2818,7 +2862,7 @@ const file_program_proto_rawDesc = "" +
 	"\x03end\x18\x02 \x01(\v2\x11.program.LocationR\x03end\x12\"\n" +
 	"\x03min\x18\x03 \x01(\v2\x10.program.OperandR\x03min\x12\"\n" +
 	"\x03max\x18\x04 \x01(\v2\x10.program.OperandR\x03max\x12(\n" +
-	"\x06period\x18\x05 \x01(\v2\x10.program.OperandR\x06period\"\xe3\x01\n" +
+	"\x06period\x18\x05 \x01(\v2\x10.program.OperandR\x06period\"\x8f\x02\n" +
 	"\n" +
 	"Assignment\x12'\n" +
 	"\x05start\x18\x01 \x01(\v2\x11.program.LocationR\x05start\x12#\n" +
@@ -2827,7 +2871,8 @@ const file_program_proto_rawDesc = "" +
 	"\n" +
 	"expression\x18\x04 \x01(\v2\x10.program.OperandR\n" +
 	"expression\x12$\n" +
-	"\x05range\x18\x05 \x01(\v2\x0e.program.RangeR\x05range\"\x96\x01\n" +
+	"\x05range\x18\x05 \x01(\v2\x0e.program.RangeR\x05range\x12*\n" +
+	"\asurface\x18\x06 \x01(\v2\x10.program.SurfaceR\asurface\"\x96\x01\n" +
 	"\bVariable\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x121\n" +
 	"\n" +
@@ -2841,13 +2886,11 @@ const file_program_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x120\n" +
 	"\n" +
 	"expression\x18\x04 \x01(\v2\x10.program.OperandR\n" +
-	"expression\"\x86\x01\n" +
-	"\n" +
-	"Annotation\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x16\n" +
-	"\x06symbol\x18\x02 \x01(\tR\x06symbol\x12'\n" +
-	"\x05start\x18\x03 \x01(\v2\x11.program.LocationR\x05start\x12#\n" +
-	"\x03end\x18\x04 \x01(\v2\x11.program.LocationR\x03end\"F\n" +
+	"expression\"\x81\x01\n" +
+	"\aSurface\x12'\n" +
+	"\x05start\x18\x01 \x01(\v2\x11.program.LocationR\x05start\x12#\n" +
+	"\x03end\x18\x02 \x01(\v2\x11.program.LocationR\x03end\x12(\n" +
+	"\x04kind\x18\x03 \x01(\x0e2\x14.program.SurfaceKindR\x04kind\"F\n" +
 	"\x06FnType\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12(\n" +
 	"\x06groups\x18\x02 \x03(\v2\x10.program.FnGroupR\x06groups\"Z\n" +
@@ -2855,7 +2898,7 @@ const file_program_proto_rawDesc = "" +
 	"\n" +
 	"paramCount\x18\x01 \x01(\x05R\n" +
 	"paramCount\x12/\n" +
-	"\tfunctions\x18\x02 \x03(\v2\x11.program.FunctionR\tfunctions\"\xec\x01\n" +
+	"\tfunctions\x18\x02 \x03(\v2\x11.program.FunctionR\tfunctions\"\x98\x02\n" +
 	"\bFunction\x122\n" +
 	"\n" +
 	"parameters\x18\x01 \x03(\v2\x12.program.ParameterR\n" +
@@ -2865,7 +2908,8 @@ const file_program_proto_rawDesc = "" +
 	"\areturns\x18\x04 \x03(\v2\x10.program.OperandR\areturns\x12\x1e\n" +
 	"\n" +
 	"deprecated\x18\x05 \x01(\tR\n" +
-	"deprecated\"\xaf\x01\n" +
+	"deprecated\x12*\n" +
+	"\asurface\x18\x06 \x01(\v2\x10.program.SurfaceR\asurface\"\xaf\x01\n" +
 	"\tUIControl\x12'\n" +
 	"\x05start\x18\x01 \x01(\v2\x11.program.LocationR\x05start\x12#\n" +
 	"\x03end\x18\x02 \x01(\v2\x11.program.LocationR\x03end\x12*\n" +
@@ -2924,7 +2968,7 @@ const file_program_proto_rawDesc = "" +
 	"\x05files\x18\x04 \x03(\v2\x14.program.PackageFileR\x05files\x12$\n" +
 	"\x05scene\x18\x05 \x01(\v2\x0e.program.SceneR\x05scene\x12,\n" +
 	"\bcaptions\x18\x06 \x03(\v2\x10.program.CaptionR\bcaptions\x12-\n" +
-	"\bduration\x18\a \x01(\v2\x11.program.DurationR\bduration\"\xf8\x05\n" +
+	"\bduration\x18\a \x01(\v2\x11.program.DurationR\bduration\"\xc7\x05\n" +
 	"\vPackageFile\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\x12)\n" +
@@ -2937,11 +2981,10 @@ const file_program_proto_rawDesc = "" +
 	"\vwarpImports\x18\t \x03(\v2\x13.program.WarpImportR\vwarpImports\x124\n" +
 	"\fcolorReturns\x18\n" +
 	" \x03(\v2\x10.program.OperandR\fcolorReturns\x12:\n" +
-	"\x0fmaterialReturns\x18\v \x03(\v2\x10.program.OperandR\x0fmaterialReturns\x125\n" +
-	"\vannotations\x18\f \x03(\v2\x13.program.AnnotationR\vannotations\x12:\n" +
+	"\x0fmaterialReturns\x18\v \x03(\v2\x10.program.OperandR\x0fmaterialReturns\x12:\n" +
 	"\x0fgradientReturns\x18\r \x03(\v2\x10.program.OperandR\x0fgradientReturns\x12<\n" +
 	"\x10displacedReturns\x18\x0e \x03(\v2\x10.program.OperandR\x10displacedReturns\x12<\n" +
-	"\x10toleranceReturns\x18\x0f \x03(\v2\x10.program.OperandR\x10toleranceReturns\"\xb7\x01\n" +
+	"\x10toleranceReturns\x18\x0f \x03(\v2\x10.program.OperandR\x10toleranceReturnsJ\x04\b\f\x10\r\"\xb7\x01\n" +
 	"\vMeshSdfSlot\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\x05R\x04slot\x12\x1e\n" +
 	"\n" +
@@ -3023,7 +3066,12 @@ const file_program_proto_rawDesc = "" +
 	"\rSECONDCLOSEST\x10Q\x12\x0f\n" +
 	"\vBOUNDINGBOX\x10R\x12\f\n" +
 	"\bSURFACEU\x10S\x12\f\n" +
-	"\bSURFACEV\x10T\"\x04\b\x06\x10\t\"\x04\b\x0f\x10\x13\"\x04\b\x1e\x10'\"\x04\b/\x105\"\x04\b>\x10@\"\x04\bG\x10O\"\x04\bU\x10c*\xb8\x01\n" +
+	"\bSURFACEV\x10T\"\x04\b\x06\x10\t\"\x04\b\x0f\x10\x13\"\x04\b\x1e\x10'\"\x04\b/\x105\"\x04\b>\x10@\"\x04\bG\x10O\"\x04\bU\x10c*d\n" +
+	"\vSurfaceKind\x12\x17\n" +
+	"\x13SURFACE_UNSPECIFIED\x10\x00\x12\x14\n" +
+	"\x10SURFACE_MATERIAL\x10\x01\x12\x12\n" +
+	"\x0eSURFACE_FINISH\x10\x02\x12\x12\n" +
+	"\x0eSURFACE_PRESET\x10\x03*\xb8\x01\n" +
 	"\rUIControlKind\x12\x1a\n" +
 	"\x16UI_CONTROL_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10UI_CONTROL_POINT\x10\x01\x12\x18\n" +
@@ -3057,132 +3105,135 @@ func file_program_proto_rawDescGZIP() []byte {
 	return file_program_proto_rawDescData
 }
 
-var file_program_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_program_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
 var file_program_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
 var file_program_proto_goTypes = []any{
 	(Operation)(0),         // 0: program.Operation
-	(UIControlKind)(0),     // 1: program.UIControlKind
-	(MeshSdfKind)(0),       // 2: program.MeshSdfKind
-	(TypeKind)(0),          // 3: program.TypeKind
-	(*Operand)(nil),        // 4: program.Operand
-	(*Location)(nil),       // 5: program.Location
-	(*Reference)(nil),      // 6: program.Reference
-	(*PropertyRef)(nil),    // 7: program.PropertyRef
-	(*FnCall)(nil),         // 8: program.FnCall
-	(*Expression)(nil),     // 9: program.Expression
-	(*Range)(nil),          // 10: program.Range
-	(*Assignment)(nil),     // 11: program.Assignment
-	(*Variable)(nil),       // 12: program.Variable
-	(*Property)(nil),       // 13: program.Property
-	(*Annotation)(nil),     // 14: program.Annotation
-	(*FnType)(nil),         // 15: program.FnType
-	(*FnGroup)(nil),        // 16: program.FnGroup
-	(*Function)(nil),       // 17: program.Function
-	(*UIControl)(nil),      // 18: program.UIControl
-	(*Parameter)(nil),      // 19: program.Parameter
-	(*Import)(nil),         // 20: program.Import
-	(*MeshImport)(nil),     // 21: program.MeshImport
-	(*StepImport)(nil),     // 22: program.StepImport
-	(*WarpImport)(nil),     // 23: program.WarpImport
-	(*Scene)(nil),          // 24: program.Scene
-	(*Duration)(nil),       // 25: program.Duration
-	(*Caption)(nil),        // 26: program.Caption
-	(*Package)(nil),        // 27: program.Package
-	(*PackageFile)(nil),    // 28: program.PackageFile
-	(*MeshSdfSlot)(nil),    // 29: program.MeshSdfSlot
-	(*GlobalTextures)(nil), // 30: program.GlobalTextures
-	(*Program)(nil),        // 31: program.Program
-	(*Type)(nil),           // 32: program.Type
+	(SurfaceKind)(0),       // 1: program.SurfaceKind
+	(UIControlKind)(0),     // 2: program.UIControlKind
+	(MeshSdfKind)(0),       // 3: program.MeshSdfKind
+	(TypeKind)(0),          // 4: program.TypeKind
+	(*Operand)(nil),        // 5: program.Operand
+	(*Location)(nil),       // 6: program.Location
+	(*Reference)(nil),      // 7: program.Reference
+	(*PropertyRef)(nil),    // 8: program.PropertyRef
+	(*FnCall)(nil),         // 9: program.FnCall
+	(*Expression)(nil),     // 10: program.Expression
+	(*Range)(nil),          // 11: program.Range
+	(*Assignment)(nil),     // 12: program.Assignment
+	(*Variable)(nil),       // 13: program.Variable
+	(*Property)(nil),       // 14: program.Property
+	(*Surface)(nil),        // 15: program.Surface
+	(*FnType)(nil),         // 16: program.FnType
+	(*FnGroup)(nil),        // 17: program.FnGroup
+	(*Function)(nil),       // 18: program.Function
+	(*UIControl)(nil),      // 19: program.UIControl
+	(*Parameter)(nil),      // 20: program.Parameter
+	(*Import)(nil),         // 21: program.Import
+	(*MeshImport)(nil),     // 22: program.MeshImport
+	(*StepImport)(nil),     // 23: program.StepImport
+	(*WarpImport)(nil),     // 24: program.WarpImport
+	(*Scene)(nil),          // 25: program.Scene
+	(*Duration)(nil),       // 26: program.Duration
+	(*Caption)(nil),        // 27: program.Caption
+	(*Package)(nil),        // 28: program.Package
+	(*PackageFile)(nil),    // 29: program.PackageFile
+	(*MeshSdfSlot)(nil),    // 30: program.MeshSdfSlot
+	(*GlobalTextures)(nil), // 31: program.GlobalTextures
+	(*Program)(nil),        // 32: program.Program
+	(*Type)(nil),           // 33: program.Type
 }
 var file_program_proto_depIdxs = []int32{
-	5,  // 0: program.Operand.start:type_name -> program.Location
-	5,  // 1: program.Operand.end:type_name -> program.Location
-	32, // 2: program.Operand.type:type_name -> program.Type
-	6,  // 3: program.Operand.reference:type_name -> program.Reference
-	9,  // 4: program.Operand.expression:type_name -> program.Expression
-	8,  // 5: program.Operand.fnCall:type_name -> program.FnCall
-	7,  // 6: program.Operand.propRef:type_name -> program.PropertyRef
-	18, // 7: program.Operand.uiControl:type_name -> program.UIControl
-	6,  // 8: program.PropertyRef.reference:type_name -> program.Reference
-	6,  // 9: program.FnCall.reference:type_name -> program.Reference
-	4,  // 10: program.FnCall.arguments:type_name -> program.Operand
+	6,  // 0: program.Operand.start:type_name -> program.Location
+	6,  // 1: program.Operand.end:type_name -> program.Location
+	33, // 2: program.Operand.type:type_name -> program.Type
+	7,  // 3: program.Operand.reference:type_name -> program.Reference
+	10, // 4: program.Operand.expression:type_name -> program.Expression
+	9,  // 5: program.Operand.fnCall:type_name -> program.FnCall
+	8,  // 6: program.Operand.propRef:type_name -> program.PropertyRef
+	19, // 7: program.Operand.uiControl:type_name -> program.UIControl
+	7,  // 8: program.PropertyRef.reference:type_name -> program.Reference
+	7,  // 9: program.FnCall.reference:type_name -> program.Reference
+	5,  // 10: program.FnCall.arguments:type_name -> program.Operand
 	0,  // 11: program.Expression.operation:type_name -> program.Operation
-	4,  // 12: program.Expression.operands:type_name -> program.Operand
-	5,  // 13: program.Range.start:type_name -> program.Location
-	5,  // 14: program.Range.end:type_name -> program.Location
-	4,  // 15: program.Range.min:type_name -> program.Operand
-	4,  // 16: program.Range.max:type_name -> program.Operand
-	4,  // 17: program.Range.period:type_name -> program.Operand
-	5,  // 18: program.Assignment.start:type_name -> program.Location
-	5,  // 19: program.Assignment.end:type_name -> program.Location
-	12, // 20: program.Assignment.variables:type_name -> program.Variable
-	4,  // 21: program.Assignment.expression:type_name -> program.Operand
-	10, // 22: program.Assignment.range:type_name -> program.Range
-	13, // 23: program.Variable.properties:type_name -> program.Property
-	32, // 24: program.Variable.type:type_name -> program.Type
-	5,  // 25: program.Property.start:type_name -> program.Location
-	5,  // 26: program.Property.end:type_name -> program.Location
-	4,  // 27: program.Property.expression:type_name -> program.Operand
-	5,  // 28: program.Annotation.start:type_name -> program.Location
-	5,  // 29: program.Annotation.end:type_name -> program.Location
-	16, // 30: program.FnType.groups:type_name -> program.FnGroup
-	17, // 31: program.FnGroup.functions:type_name -> program.Function
-	19, // 32: program.Function.parameters:type_name -> program.Parameter
-	11, // 33: program.Function.assignments:type_name -> program.Assignment
-	15, // 34: program.Function.fnTypes:type_name -> program.FnType
-	4,  // 35: program.Function.returns:type_name -> program.Operand
-	5,  // 36: program.UIControl.start:type_name -> program.Location
-	5,  // 37: program.UIControl.end:type_name -> program.Location
-	1,  // 38: program.UIControl.kind:type_name -> program.UIControlKind
-	4,  // 39: program.UIControl.anchor:type_name -> program.Operand
-	5,  // 40: program.Parameter.start:type_name -> program.Location
-	32, // 41: program.Parameter.type:type_name -> program.Type
-	10, // 42: program.Parameter.range:type_name -> program.Range
-	18, // 43: program.Parameter.uiControl:type_name -> program.UIControl
-	5,  // 44: program.Import.start:type_name -> program.Location
-	5,  // 45: program.Import.end:type_name -> program.Location
-	5,  // 46: program.MeshImport.start:type_name -> program.Location
-	5,  // 47: program.MeshImport.end:type_name -> program.Location
-	5,  // 48: program.StepImport.start:type_name -> program.Location
-	5,  // 49: program.StepImport.end:type_name -> program.Location
-	5,  // 50: program.WarpImport.start:type_name -> program.Location
-	5,  // 51: program.WarpImport.end:type_name -> program.Location
-	5,  // 52: program.Scene.start:type_name -> program.Location
-	5,  // 53: program.Scene.end:type_name -> program.Location
-	5,  // 54: program.Duration.start:type_name -> program.Location
-	5,  // 55: program.Duration.end:type_name -> program.Location
-	5,  // 56: program.Caption.start:type_name -> program.Location
-	5,  // 57: program.Caption.end:type_name -> program.Location
-	28, // 58: program.Package.files:type_name -> program.PackageFile
-	24, // 59: program.Package.scene:type_name -> program.Scene
-	26, // 60: program.Package.captions:type_name -> program.Caption
-	25, // 61: program.Package.duration:type_name -> program.Duration
-	20, // 62: program.PackageFile.imports:type_name -> program.Import
-	11, // 63: program.PackageFile.assignments:type_name -> program.Assignment
-	15, // 64: program.PackageFile.fnTypes:type_name -> program.FnType
-	4,  // 65: program.PackageFile.returns:type_name -> program.Operand
-	21, // 66: program.PackageFile.meshImports:type_name -> program.MeshImport
-	22, // 67: program.PackageFile.stepImports:type_name -> program.StepImport
-	23, // 68: program.PackageFile.warpImports:type_name -> program.WarpImport
-	4,  // 69: program.PackageFile.colorReturns:type_name -> program.Operand
-	4,  // 70: program.PackageFile.materialReturns:type_name -> program.Operand
-	14, // 71: program.PackageFile.annotations:type_name -> program.Annotation
-	4,  // 72: program.PackageFile.gradientReturns:type_name -> program.Operand
-	4,  // 73: program.PackageFile.displacedReturns:type_name -> program.Operand
-	4,  // 74: program.PackageFile.toleranceReturns:type_name -> program.Operand
-	2,  // 75: program.MeshSdfSlot.kind:type_name -> program.MeshSdfKind
-	27, // 76: program.Program.primary:type_name -> program.Package
-	27, // 77: program.Program.dependencies:type_name -> program.Package
-	29, // 78: program.Program.meshSdfSlots:type_name -> program.MeshSdfSlot
-	30, // 79: program.Program.globalTextures:type_name -> program.GlobalTextures
-	3,  // 80: program.Type.kind:type_name -> program.TypeKind
-	32, // 81: program.Type.elemType:type_name -> program.Type
-	4,  // 82: program.Type.constValue:type_name -> program.Operand
-	83, // [83:83] is the sub-list for method output_type
-	83, // [83:83] is the sub-list for method input_type
-	83, // [83:83] is the sub-list for extension type_name
-	83, // [83:83] is the sub-list for extension extendee
-	0,  // [0:83] is the sub-list for field type_name
+	5,  // 12: program.Expression.operands:type_name -> program.Operand
+	6,  // 13: program.Range.start:type_name -> program.Location
+	6,  // 14: program.Range.end:type_name -> program.Location
+	5,  // 15: program.Range.min:type_name -> program.Operand
+	5,  // 16: program.Range.max:type_name -> program.Operand
+	5,  // 17: program.Range.period:type_name -> program.Operand
+	6,  // 18: program.Assignment.start:type_name -> program.Location
+	6,  // 19: program.Assignment.end:type_name -> program.Location
+	13, // 20: program.Assignment.variables:type_name -> program.Variable
+	5,  // 21: program.Assignment.expression:type_name -> program.Operand
+	11, // 22: program.Assignment.range:type_name -> program.Range
+	15, // 23: program.Assignment.surface:type_name -> program.Surface
+	14, // 24: program.Variable.properties:type_name -> program.Property
+	33, // 25: program.Variable.type:type_name -> program.Type
+	6,  // 26: program.Property.start:type_name -> program.Location
+	6,  // 27: program.Property.end:type_name -> program.Location
+	5,  // 28: program.Property.expression:type_name -> program.Operand
+	6,  // 29: program.Surface.start:type_name -> program.Location
+	6,  // 30: program.Surface.end:type_name -> program.Location
+	1,  // 31: program.Surface.kind:type_name -> program.SurfaceKind
+	17, // 32: program.FnType.groups:type_name -> program.FnGroup
+	18, // 33: program.FnGroup.functions:type_name -> program.Function
+	20, // 34: program.Function.parameters:type_name -> program.Parameter
+	12, // 35: program.Function.assignments:type_name -> program.Assignment
+	16, // 36: program.Function.fnTypes:type_name -> program.FnType
+	5,  // 37: program.Function.returns:type_name -> program.Operand
+	15, // 38: program.Function.surface:type_name -> program.Surface
+	6,  // 39: program.UIControl.start:type_name -> program.Location
+	6,  // 40: program.UIControl.end:type_name -> program.Location
+	2,  // 41: program.UIControl.kind:type_name -> program.UIControlKind
+	5,  // 42: program.UIControl.anchor:type_name -> program.Operand
+	6,  // 43: program.Parameter.start:type_name -> program.Location
+	33, // 44: program.Parameter.type:type_name -> program.Type
+	11, // 45: program.Parameter.range:type_name -> program.Range
+	19, // 46: program.Parameter.uiControl:type_name -> program.UIControl
+	6,  // 47: program.Import.start:type_name -> program.Location
+	6,  // 48: program.Import.end:type_name -> program.Location
+	6,  // 49: program.MeshImport.start:type_name -> program.Location
+	6,  // 50: program.MeshImport.end:type_name -> program.Location
+	6,  // 51: program.StepImport.start:type_name -> program.Location
+	6,  // 52: program.StepImport.end:type_name -> program.Location
+	6,  // 53: program.WarpImport.start:type_name -> program.Location
+	6,  // 54: program.WarpImport.end:type_name -> program.Location
+	6,  // 55: program.Scene.start:type_name -> program.Location
+	6,  // 56: program.Scene.end:type_name -> program.Location
+	6,  // 57: program.Duration.start:type_name -> program.Location
+	6,  // 58: program.Duration.end:type_name -> program.Location
+	6,  // 59: program.Caption.start:type_name -> program.Location
+	6,  // 60: program.Caption.end:type_name -> program.Location
+	29, // 61: program.Package.files:type_name -> program.PackageFile
+	25, // 62: program.Package.scene:type_name -> program.Scene
+	27, // 63: program.Package.captions:type_name -> program.Caption
+	26, // 64: program.Package.duration:type_name -> program.Duration
+	21, // 65: program.PackageFile.imports:type_name -> program.Import
+	12, // 66: program.PackageFile.assignments:type_name -> program.Assignment
+	16, // 67: program.PackageFile.fnTypes:type_name -> program.FnType
+	5,  // 68: program.PackageFile.returns:type_name -> program.Operand
+	22, // 69: program.PackageFile.meshImports:type_name -> program.MeshImport
+	23, // 70: program.PackageFile.stepImports:type_name -> program.StepImport
+	24, // 71: program.PackageFile.warpImports:type_name -> program.WarpImport
+	5,  // 72: program.PackageFile.colorReturns:type_name -> program.Operand
+	5,  // 73: program.PackageFile.materialReturns:type_name -> program.Operand
+	5,  // 74: program.PackageFile.gradientReturns:type_name -> program.Operand
+	5,  // 75: program.PackageFile.displacedReturns:type_name -> program.Operand
+	5,  // 76: program.PackageFile.toleranceReturns:type_name -> program.Operand
+	3,  // 77: program.MeshSdfSlot.kind:type_name -> program.MeshSdfKind
+	28, // 78: program.Program.primary:type_name -> program.Package
+	28, // 79: program.Program.dependencies:type_name -> program.Package
+	30, // 80: program.Program.meshSdfSlots:type_name -> program.MeshSdfSlot
+	31, // 81: program.Program.globalTextures:type_name -> program.GlobalTextures
+	4,  // 82: program.Type.kind:type_name -> program.TypeKind
+	33, // 83: program.Type.elemType:type_name -> program.Type
+	5,  // 84: program.Type.constValue:type_name -> program.Operand
+	85, // [85:85] is the sub-list for method output_type
+	85, // [85:85] is the sub-list for method input_type
+	85, // [85:85] is the sub-list for extension type_name
+	85, // [85:85] is the sub-list for extension extendee
+	0,  // [0:85] is the sub-list for field type_name
 }
 
 func init() { file_program_proto_init() }
@@ -3202,7 +3253,7 @@ func file_program_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_program_proto_rawDesc), len(file_program_proto_rawDesc)),
-			NumEnums:      4,
+			NumEnums:      5,
 			NumMessages:   29,
 			NumExtensions: 0,
 			NumServices:   0,

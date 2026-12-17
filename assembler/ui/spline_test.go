@@ -193,3 +193,47 @@ return length(p - p4.xyz);`
 		t.Fatal("expected error for invalid 0-based control span")
 	}
 }
+
+func TestRewriteSplineControlsInsideMultiReturnFunction(t *testing.T) {
+	src := `frame(pos) {
+  p0 = pos;
+  return [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [p0.x, p0.y, p0.z, 1]];
+}
+branch() {
+  @transform a = frame([1, 2, 3]);
+  @transform b = frame([4, 5, 6]);
+  @transform c = frame([7, 8, 9]);
+  @spline path = [a, b, c];
+  first = path[0];
+  p4 = first[3];
+  return 1, length(p - p4.xyz);
+}
+partId, d = branch();
+return d;`
+	controls := extract(t, src)
+	rewritten, splines, controlCount, err := ui.RewriteSplineControls(src, controls)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if splines != 1 || controlCount != 3 {
+		t.Fatalf("expected 1 spline and 3 controls, got %d splines and %d controls", splines, controlCount)
+	}
+	want := `frame(pos) {
+  p0 = pos;
+  return [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [p0.x, p0.y, p0.z, 1]];
+}
+branch() {
+  @transform a = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[1,2,3,1]];
+  @transform b = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[4,5,6,1]];
+  @transform c = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[7,8,9,1]];
+  @spline path = [a, b, c];
+  first = path[0];
+  p4 = first[3];
+  return 1, length(p - p4.xyz);
+}
+partId, d = branch();
+return d;`
+	if rewritten != want {
+		t.Fatalf("rewritten source mismatch:\ngot:\n%s\nwant:\n%s", rewritten, want)
+	}
+}

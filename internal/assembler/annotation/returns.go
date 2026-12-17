@@ -1,3 +1,10 @@
+// Package annotation validates the return-type contract of @material functions.
+//
+// @material marks a browsable surface, and a surface is a material record and
+// an albedo together: a record carries no colour of its own, so neither half is
+// usable alone. The parser rejects @material on constants (pointing authors to
+// @finish), and ValidateReturns checks that every zero-argument @material
+// function returns the (material record, colour) pair.
 package annotation
 
 import (
@@ -6,22 +13,14 @@ import (
 	"github.com/Gradient-Control-Laboratories/omega-core/program"
 )
 
-// ValidateReturns holds an annotated zero-argument function to the pair it
+// ValidateReturns holds every zero-argument @material function to the pair it
 // promises: a material record and a colour, in that order.
 //
-// This is the check 6e52b040 deferred "to the manifest, where types are
-// resolved", and it runs after types.Analyze rather than beside Validate for
-// that reason. It applies only to ZERO-ARGUMENT functions, and that is a
-// principled line rather than a convenience: every other function body is
-// typed from a call site, since its parameter types come from the arguments,
-// so an uncalled one is never typed and cannot be checked. A zero-parameter
-// function has no argument types to supply, so types.Analyze can infer it
-// standalone. A six-argument process function like machined.turned stays
-// unverifiable here, and the thing that could check it — something that knows
-// how to call it — is the same thing that could preview it.
-//
-// A constant carries no returns, so an annotated constant is left to Validate
-// and its own rules.
+// It runs after types.Analyze because it inspects resolved return types. It
+// applies only to ZERO-ARGUMENT functions: every other function body is typed
+// from a call site, since its parameter types come from the arguments, so an
+// uncalled one is never typed and cannot be checked. A zero-parameter function
+// has no argument types to supply, so types.Analyze can infer it standalone.
 func ValidateReturns(prog *program.Program) error {
 	if prog == nil || prog.Primary == nil {
 		return nil
@@ -35,12 +34,22 @@ func ValidateReturns(prog *program.Program) error {
 			if file == nil {
 				continue
 			}
-			for _, ann := range file.Annotations {
-				if ann == nil || ann.Kind != Material {
+			for _, fnType := range file.FnTypes {
+				if fnType == nil {
 					continue
 				}
-				if err := validatePairReturns(pkg, file, ann); err != nil {
-					return err
+				for _, group := range fnType.Groups {
+					if group == nil || group.ParamCount != 0 {
+						continue
+					}
+					for _, fn := range group.Functions {
+						if fn == nil || fn.Surface == nil || fn.Surface.Kind != program.SurfaceKind_SURFACE_MATERIAL {
+							continue
+						}
+						if err := validatePairReturns(file, fnType.Name, fn); err != nil {
+							return err
+						}
+					}
 				}
 			}
 		}
@@ -48,53 +57,41 @@ func ValidateReturns(prog *program.Program) error {
 	return nil
 }
 
-// validatePairReturns checks the one zero-argument overload of an annotated
-// function, if it has one. An annotation marks a name rather than an arity, so
-// a name with both a zero-argument form and a parameterised one is checked on
-// the form that can be.
-func validatePairReturns(pkg *program.Package, file *program.PackageFile, ann *program.Annotation) error {
-	fn := zeroArgOverload(pkg, ann.Symbol)
-	if fn == nil {
-		return nil
-	}
+// validatePairReturns checks a zero-argument @material function's return pair.
+func validatePairReturns(file *program.PackageFile, name string, fn *program.Function) error {
 	if len(fn.Returns) != 2 {
-		return fileErr(file, ann.Start, fmt.Sprintf(
-			"@%s %q returns %d values, want 2: a material record and its colour",
-			ann.Kind, ann.Symbol, len(fn.Returns)))
+		return fileErr(file, fn.Surface.Start, fmt.Sprintf(
+			"@material %q returns %d values, want 2: a material record and its colour",
+			name, len(fn.Returns)))
 	}
 	if err := wantMaterial(fn.Returns[0].GetType()); err != nil {
-		return fileErr(file, ann.Start, fmt.Sprintf(
-			"@%s %q: first return %s", ann.Kind, ann.Symbol, err))
+		return fileErr(file, fn.Surface.Start, fmt.Sprintf(
+			"@material %q: first return %s", name, err))
 	}
 	if err := wantColor(fn.Returns[1].GetType()); err != nil {
-		return fileErr(file, ann.Start, fmt.Sprintf(
-			"@%s %q: second return %s", ann.Kind, ann.Symbol, err))
+		return fileErr(file, fn.Surface.Start, fmt.Sprintf(
+			"@material %q: second return %s", name, err))
 	}
 	return nil
 }
 
-// zeroArgOverload is the function declared for name taking no parameters, or
-// nil where the name has no such form.
-func zeroArgOverload(pkg *program.Package, name string) *program.Function {
-	for _, file := range pkg.Files {
-		if file == nil {
-			continue
-		}
-		for _, fnType := range file.FnTypes {
-			if fnType == nil || fnType.Name != name {
-				continue
-			}
-			for _, group := range fnType.Groups {
-				if group == nil || group.ParamCount != 0 {
-					continue
-				}
-				if len(group.Functions) > 0 {
-					return group.Functions[0]
-				}
-			}
-		}
+func fileErr(file *program.PackageFile, loc *program.Location, msg string) error {
+	path := ""
+	if file != nil {
+		path = file.Path
 	}
-	return nil
+	line := 0
+	col := 0
+	if loc != nil {
+		line = int(loc.Line)
+		col = int(loc.Column)
+	}
+	return &program.Error{
+		FilePath: path,
+		LineNum:  line,
+		Column:   col,
+		Message:  msg,
+	}
 }
 
 // wantMaterial reports why t is not a material record: rows of four, four of

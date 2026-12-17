@@ -1,0 +1,22 @@
+name: Wheel (macOS x86_64)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheel-macos-x86_64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheel:
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: macosx_11_0_x86_64
+      runner: macos-15-intel
+      protoc: osx-x86_64
+      protoc_sha256: 3580c2d115fccb5b0239960c8f70f8da14787b1973a46b2f39c315ad71c11e01

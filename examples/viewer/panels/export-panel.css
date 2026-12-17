@@ -45,7 +45,9 @@
     font: 11px 'Public Sans', sans-serif;
 }
 
-.export-seconds[hidden] {
+.export-seconds[hidden],
+.export-image[hidden],
+.export-video[hidden] {
     display: none;
 }
 

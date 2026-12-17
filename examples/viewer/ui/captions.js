@@ -22,6 +22,58 @@ export function opacityAt(c, t) {
     return Math.min(1, (t - start) / fade, (end - t) / fade);
 }
 
+// drawCaptions draws the captions showing at time t on a canvas as the caption
+// layer shows them (.caption-layer and .caption-line in style.css), for a video's
+// frames. px is the canvas's pixels for one of the page's.
+export function drawCaptions(ctx, captions, t, px) {
+    const width = ctx.canvas.width / px;
+    const size = Math.min(30, Math.max(14, window.innerWidth * 0.022));
+    const lineHeight = size * 1.3;
+    const [padX, padY, gap] = [14, 6, 6];
+    ctx.save();
+    ctx.scale(px, px);
+    ctx.font = `${size}px 'Public Sans', sans-serif`;
+    ctx.textAlign = "center";
+    let bottom = ctx.canvas.height / px * 0.94;
+    // From the bottom up: the last caption sits lowest.
+    for (const c of [...captions].reverse()) {
+        const opacity = opacityAt(c, t);
+        if (opacity <= 0) continue;
+        const text = c.text || "";
+        const lines = wrapText(ctx, text, width * 0.8 - 2 * padX);
+        // As in the page, text that had to wrap has a box of the full width allowed.
+        const wrapped = lines.length > text.split("\n").length;
+        const w = wrapped ? width * 0.8 : Math.max(...lines.map((l) => ctx.measureText(l).width)) + 2 * padX;
+        const h = lines.length * lineHeight + 2 * padY;
+        ctx.globalAlpha = opacity;
+        ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
+        ctx.beginPath();
+        ctx.roundRect((width - w) / 2, bottom - h, w, h, 8);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = ctx.measureText("x");
+        lines.forEach((line, i) => {
+            ctx.fillText(line, width / 2, bottom - h + padY + i * lineHeight + (lineHeight - up - down) / 2 + up);
+        });
+        bottom -= h + gap;
+    }
+    ctx.restore();
+}
+
+// wrapText breaks text at its line ends, and at spaces where it is wider than max.
+function wrapText(ctx, text, max) {
+    return text.split("\n").flatMap((paragraph) => {
+        const lines = [""];
+        for (const word of paragraph.split(/[ \t]+/).filter(Boolean)) {
+            const last = lines[lines.length - 1];
+            const longer = last ? `${last} ${word}` : word;
+            if (last && ctx.measureText(longer).width > max) lines.push(word);
+            else lines[lines.length - 1] = longer;
+        }
+        return lines;
+    });
+}
+
 // createCaptions adds the caption layer to container and returns setCaptions,
 // which replaces the captions shown. getTime reads the animation clock.
 export function createCaptions(container, getTime) {

@@ -102,6 +102,16 @@
 //                           called while one runs, cancels it. onProgress gets
 //                           the share done, then null when it ends. Without it
 //                           Image (PNG) is not offered.
+//   onExportStill(scale, onProgress)
+//                           optional; Image (PNG) As drawn: the view as the
+//                           viewer draws it, at scale times its size, with the
+//                           same calls as onRenderImage. Without it Image (PNG)
+//                           is path traced alone.
+//   onExportVideo(scale, onProgress)
+//                           optional; the Video (MP4) format: the view over the
+//                           document's time at scale times its size, with the
+//                           same calls as onRenderImage. Without it Video (MP4)
+//                           is not offered.
 //   getTape({body, box, levelSets})
 //                           optional; resolves with the program's omega tape
 //                           bytes (one return's alone when body is set, its
@@ -910,6 +920,22 @@ export function setAudioAvailable(on) {
     refreshControls();
 }
 
+const NO_TIME = "Nothing in this document changes with time";
+let videoTitle = null;
+let videoAvailable = true;
+
+// setVideoAvailable enables the Video (MP4) format while the document changes
+// with time, and disables it otherwise.
+export function setVideoAvailable(on) {
+    videoAvailable = !!on;
+    const option = document.querySelector('#export-format option[value="mp4"]');
+    if (!option) return;
+    if (videoTitle === null) videoTitle = option.title;
+    option.disabled = !videoAvailable;
+    option.title = videoAvailable ? videoTitle : NO_TIME;
+    refreshControls();
+}
+
 export function initExportPanel(hooks) {
     deps = hooks || {};
 
@@ -1015,32 +1041,62 @@ export function initExportPanel(hooks) {
     if (!deps.onExportPage) formatSelect.querySelector('option[value="page"]')?.remove();
     if (!deps.onExportAudio) formatSelect.querySelector('option[value="wav"]')?.remove();
     if (!deps.onRenderImage) formatSelect.querySelector('option[value="png"]')?.remove();
+    if (!deps.onExportVideo) formatSelect.querySelector('option[value="mp4"]')?.remove();
     // A host with no mesher at all (a page `gsl export` wrote) offers no mesh format.
     if (mesherSelect.options.length === 0) {
         for (const f of ['3mf', 'glb', 'stl']) formatSelect.querySelector(`option[value="${f}"]`)?.remove();
         if (formatSelect.options.length) formatSelect.value = formatSelect.options[0].value;
     }
     setAudioAvailable(audioAvailable);
+    setVideoAvailable(videoAvailable);
     const secondsRow = stlBoundsPanel.querySelector('.export-seconds');
-    const imageRow = stlBoundsPanel.querySelector('.export-image');
-    // Image (PNG): its size, a multiple of the view's, and whether it is being
-    // traced. While it is, the Export button shows its progress and cancels it.
-    let imageScale = 1;
-    let imageRunning = false;
-    const scaleButtons = stlBoundsPanel.querySelectorAll('[data-image-scale]');
-    scaleButtons.forEach((b) => {
+    // Without onExportStill, Image (PNG) is path traced alone and the Render row is not shown.
+    if (!deps.onExportStill) stlBoundsPanel.querySelector('.export-image-mode')?.remove();
+    const imageRows = stlBoundsPanel.querySelectorAll('.export-image');
+    const videoRow = stlBoundsPanel.querySelector('.export-video');
+    // Image (PNG) and Video (MP4): each one's size, a multiple of the view's.
+    const bindScale = (key) => {
+        const buttons = stlBoundsPanel.querySelectorAll(`[data-${key}-scale]`);
+        let scale = 1;
+        buttons.forEach((b) => {
+            b.addEventListener('click', () => {
+                scale = Number(b.dataset[`${key}Scale`]);
+                buttons.forEach((o) => {
+                    o.classList.toggle('active', o === b);
+                    o.setAttribute('aria-pressed', o === b);
+                });
+            });
+        });
+        return () => scale;
+    };
+    const imageScale = bindScale('image');
+    const videoScale = bindScale('video');
+    const modeButtons = stlBoundsPanel.querySelectorAll('[data-image-mode]');
+    let imageMode = 'trace';
+    modeButtons.forEach((b) => {
         b.addEventListener('click', () => {
-            imageScale = Number(b.dataset.imageScale);
-            scaleButtons.forEach((o) => {
+            imageMode = b.dataset.imageMode;
+            modeButtons.forEach((o) => {
                 o.classList.toggle('active', o === b);
                 o.setAttribute('aria-pressed', o === b);
             });
         });
     });
-    const showImageProgress = (fraction) => {
-        imageRunning = fraction != null;
-        btnExport.textContent = imageRunning ? `Cancel (${Math.floor(fraction * 100)}%)` : 'Export';
-        btnExport.classList.toggle('active', imageRunning);
+    // The Export button, while one runs, calls the same hook again to cancel it,
+    // whichever Render is picked by then.
+    const renderPicture = () => {
+        const hook = imageMode === 'drawn' ? deps.onExportStill : deps.onRenderImage;
+        const run = () => hook(imageScale(), showProgressOf(run));
+        run();
+    };
+    const renderVideo = () => deps.onExportVideo(videoScale(), showProgressOf(renderVideo));
+    // Which of the two is being made, or null. While one is, the Export button
+    // shows its progress and cancels it.
+    let running = null;
+    const showProgressOf = (what) => (fraction) => {
+        running = fraction != null ? what : null;
+        btnExport.textContent = running ? `Cancel (${Math.floor(fraction * 100)}%)` : 'Export';
+        btnExport.classList.toggle('active', !!running);
     };
     const meshRows = stlBoundsPanel.querySelectorAll('.export-mesh');
     const secondsInput = document.getElementById('export-seconds');
@@ -1073,16 +1129,19 @@ export function initExportPanel(hooks) {
             glbOption.disabled = !serverWritesGlb;
             glbOption.title = serverWritesGlb ? GLB_TITLE : GLB_SERVER_ONLY;
         }
-        if (formatSelect.selectedOptions[0]?.disabled) formatSelect.value = '3mf';
-        // An image, a tape, a web page or audio is not meshed, so Detail, the
+        // 3MF is the first, where there is a mesher.
+        if (formatSelect.selectedOptions[0]?.disabled) formatSelect.value = formatSelect.querySelector('option:not(:disabled)')?.value ?? '';
+        // An image, a video, a tape, a web page or audio is not meshed, so Detail, the
         // mesher, Coatings and Relief, and Clean have nothing to do: they are hidden.
         const page = formatSelect.value === 'page';
         const wav = formatSelect.value === 'wav';
         const png = formatSelect.value === 'png';
-        const unmeshed = formatSelect.value === 'tape' || formatSelect.value === 'tape-json' || page || wav || png;
+        const mp4 = formatSelect.value === 'mp4';
+        const unmeshed = formatSelect.value === 'tape' || formatSelect.value === 'tape-json' || page || wav || png || mp4;
         const NOT_MESHED = page ? PAGE_NOT_MESHED : wav ? AUDIO_NOT_MESHED : TAPE_NOT_MESHED;
         if (secondsRow) secondsRow.hidden = !wav;
-        if (imageRow) imageRow.hidden = !png;
+        imageRows.forEach((row) => { row.hidden = !png; });
+        if (videoRow) videoRow.hidden = !mp4;
         for (const row of meshRows) row.hidden = unmeshed;
         const onServer = SERVER_MESHERS.includes(mesherSelect.value);
         // A server export the app downloads itself is STL only, unless the
@@ -1116,10 +1175,11 @@ export function initExportPanel(hooks) {
 
     // ── Export ──
     btnExport.addEventListener('click', async () => {
-        // A running image is cancelled by the same button, whatever format is picked now.
-        if (imageRunning) return deps.onRenderImage(imageScale, showImageProgress);
+        // A running image or video is cancelled by the same button, whatever format is picked now.
+        if (running) return running();
         if (btnExport.classList.contains('unavailable')) return;
-        if (formatSelect.value === 'png') return deps.onRenderImage(imageScale, showImageProgress);
+        if (formatSelect.value === 'png') return renderPicture();
+        if (formatSelect.value === 'mp4') return renderVideo();
         await meshingLoaded;
         if (formatSelect.value === 'tape') return deps.onSaveTape();
         if (formatSelect.value === 'tape-json') return deps.onSaveTapeJson();

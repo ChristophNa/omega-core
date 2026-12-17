@@ -12,6 +12,7 @@ import { SIMPLE, srgbToLinear, simpleRay } from "./gsl-simple.js";
 import { fidgetGpuFrame } from "./fidget-gpu.js";
 import { traceKnobsU, lensKnobsU, traceFlagsU, TRACE_STANDARD_WEIGHT, LENS_RADIUS_AT_FULL, FINAL_RENDER_SAMPLES } from "./gsl-trace.js";
 import { buildRenderJob, RenderJob, resolveSumToPng } from "./gsl-render-job.js";
+import { encodeVideo, VIDEO_FPS } from "./gsl-video.js";
 import { showNotification } from "../ui/notification.js";
 import { buildRenderGraph, gsl_shape, gsl_material, gsl_fieldFilterNode } from "./gsl-render-graph.js";
 import { GSL_SHADING_WGSL, GSL_MATERIAL_STRUCT_WGSL, shadingKnobsU, glassKnobsU, surfaceKnobsU, renderKnobsU, BACK_FACE_DIM, onShadingChange, srgbEncode, detailKnobsU, detailKnobs2U } from "./gsl-shading.js";
@@ -178,6 +179,7 @@ function goWithoutGpu(reason, lost = false) {
   if (gpuMissing) return;
   gpuMissing = reason;
   gpuLost = lost;
+  stopVideo("the GPU stopped");
   console.warn(`[render] drawing without a GPU: ${reason}`);
   if (!fallbackCanvas) {
     fallbackCanvas = document.createElement("canvas");
@@ -349,6 +351,10 @@ let timeOffsetMs = 0;   // total ms to subtract (accumulated pauses + manual see
 // clock runs on. Declared up here with the rest of the clock: the first frame
 // is drawn before the functions below are reached.
 let loopSeconds = 0;
+// A running video export (exportVideo), or null: {time, stopped}. The clock
+// reads its time, the frame being drawn, and stopped is why it should end. The
+// page draws no frames of its own while it runs.
+let videoExport = null;
 const fieldEnabledU = uniform(0.0);
 const fieldHeightU = uniform(0.0);
 const fieldNormalU = uniform(new THREE.Vector3(0, 0, 1));
@@ -1019,6 +1025,7 @@ export function makeExportSdfContext(wgslCode, shapeCount) {
 }
 
 function updateShader(wgslCode, shapeCount = 1, shapeNames = [], meshSdfBindings = [], sliders = [], uiControls = []) {
+  stopVideo("the document was compiled again");
   console.log("Updating shader WGSL... shapeCount:", shapeCount, "meshSdfSlots:", meshSdfBindings.length, "sliders:", sliders.length);
   currentWGSL = wgslCode;
   currentShapeCount = Math.max(shapeCount, 1);
@@ -1577,7 +1584,7 @@ function render(allowDraft = false, useAccum = true) {
     } else {
       drawShapes();
     }
-    shapeTexNode.value = cpuShowing ? cpuTexture : target.texture;
+    shapeTexNode.value = cpuShowing && !videoExport ? cpuTexture : target.texture;
     compositePixelSizeVec.set(1 / target.width, 1 / target.height);
   }
 
@@ -1618,8 +1625,10 @@ function render(allowDraft = false, useAccum = true) {
   if (compositeScene) {
     renderer.render(compositeScene, compositeCamera);
   }
-  gslUiControls?.render(renderer);
-  orthoViewHelper?.render(renderer);
+  if (!videoExport) {
+    gslUiControls?.render(renderer);
+    orthoViewHelper?.render(renderer);
+  }
   if (useAccum) {
     startProgressive();
     startCpu();
@@ -1673,6 +1682,7 @@ export function setCpuTapeSource(fn) {
 // from, and nothing moves or animates ("Fidget only" asks while the view moves
 // too: the GPU has no frame to show meanwhile).
 function cpuWanted() {
+  if (videoExport) return false;
   // Without a GPU the CPU draws every frame, moving or not, whatever is chosen.
   if (gpuMissing) return !!cpuFrameSource && !renderDisabled && cpuFailedFor !== currentWGSL;
   const device = getRestDevice();
@@ -1911,11 +1921,11 @@ const frameRate = new FrameRateMeter(() => {
 // shows (hover, selection, outlines) passes { keepAccum: true }.
 function scheduleRender(opts) {
   if (!(opts && opts.keepAccum === true)) accumDirty = true;
-  if (renderDisabled || renderPending) return;
+  if (renderDisabled || renderPending || videoExport) return;
   renderPending = true;
   requestAnimationFrame(() => {
     renderPending = false;
-    if (!renderDisabled) {
+    if (!renderDisabled && !videoExport) {
       // A running clock is motion too: it draws the Moving tier, and the
       // standard frame follows once it pauses.
       if (!animPaused) motion.note();
@@ -1951,7 +1961,7 @@ function scheduleRender(opts) {
 // animates, and the sum is below its cap.
 function progressiveWanted() {
   return getRestTier() === "progressive" && traceAvailable && animPaused
-    && !motion.moving && !renderDisabled && accumN < traceKnobsU.value.z;
+    && !motion.moving && !renderDisabled && !videoExport && accumN < traceKnobsU.value.z;
 }
 
 // updateLens focuses the path tracer's thin lens on the Focus tool's point,
@@ -2056,6 +2066,140 @@ export function renderImage(scale, onProgress = () => {}) {
       finish();
       showNotification(true, `Image export failed: ${message}`);
     },
+  });
+}
+
+// stopVideo ends a running video export with the reason, shown to the reader.
+function stopVideo(reason) {
+  if (videoExport) videoExport.stopped ??= reason;
+}
+
+// cancelVideo ends a running video export without one.
+export function cancelVideo() {
+  stopVideo("");
+}
+
+// drawExport sets the view up for an export's frames and runs
+// body(drawAt, frame, check): drawAt(t) calls onFrame(t), for what follows the
+// clock, draws the view at time t, then drawOver(ctx, t, px) on it, into the 2D
+// canvas frame, which it returns; px is the canvas's pixels for one of the
+// page's, and check() throws once the export is stopped.
+// The view is drawn at scale times its size in the screen's pixels, whatever the
+// Render panel's Resolution, in the chosen tier's full frame (Standard for
+// Progressive), on the GPU, with the grid and the section as they are and
+// without the handles, the view cube and the outlines of what is selected. When
+// even is set, the canvas drops an odd last row or column. The view is put back
+// when body ends; it resolves with what body does, or null when cancelVideo
+// ended it.
+//
+// It uses the page's own renderer, so the view shows the export's frames until it
+// ends, and whoever calls it keeps input away from the view (ui/hold-input.js).
+async function drawExport({ scale, even, onFrame = () => {}, drawOver = () => {} }, body) {
+  if (videoExport) throw new Error("another export is drawing");
+  if (gpuMissing) throw new Error(`it is drawn on the GPU, and this page has none (${gpuMissing})`);
+  if (renderDisabled || !shapeTarget) throw new Error("the document is not drawing");
+  if (!container.clientWidth || !container.clientHeight) throw new Error("the view is not showing");
+  const limit = renderer.backend.device?.limits.maxTextureDimension2D ?? 8192;
+  const ratio = window.devicePixelRatio * scale;
+  const wide = Math.floor(container.clientWidth * ratio);
+  const high = Math.floor(container.clientHeight * ratio);
+  if (wide > limit || high > limit) {
+    throw new Error(`${wide}×${high} pixels is more than this GPU draws (${limit} a side); pick a smaller size`);
+  }
+  const job = { time: getAnimTime(), stopped: null };
+  const check = () => {
+    if (job.stopped !== null) throw new Error(job.stopped);
+    if (renderDisabled) throw new Error("the document stopped drawing");
+  };
+  const savedScale = renderScale;
+  const savedSelected = selectedShapeVec.x;
+  videoExport = job;
+  try {
+    renderScale = scale;
+    sizeToContainer();
+    const view = renderer.domElement;
+    const frame = document.createElement("canvas");
+    frame.width = even ? Math.max(2, view.width & ~1) : view.width;
+    frame.height = even ? Math.max(2, view.height & ~1) : view.height;
+    const ctx = frame.getContext("2d", { alpha: false });
+    const px = view.width / container.clientWidth;
+
+    // The passes it draws, built off the main thread first (passBuilt).
+    const pass = getRestTier() === "simple" ? simpleScene : getRestTier() === "color" ? colorScene : shapeScene;
+    for (const [scene, cam, target] of [[pass, shapeCam, shapeTarget], [fieldScene, fieldCam, fieldTarget]]) {
+      if (!scene || (scene === fieldScene && fieldEnabledU.value <= 0.5)) continue;
+      renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+      renderer.setRenderTarget(target);
+      passBuilt(scene, cam);
+      renderer.setRenderTarget(null);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+    }
+    await Promise.allSettled([...pendingBuilds]);
+    check();
+
+    return await body(async (t) => {
+      // The last frame is let finish, so frames do not pile up on the GPU and
+      // the page can take the click that cancels.
+      await renderer.backend.device.queue.onSubmittedWorkDone();
+      check();
+      job.time = t;
+      onFrame(t);
+      selectedShapeVec.x = 0;
+      hoveredShapeVec.x = 0;
+      render(false, false);
+      // Read in the turn it was drawn in: the canvas is blank after it.
+      ctx.drawImage(view, 0, 0);
+      drawOver(ctx, t, px);
+      return frame;
+    }, frame, check);
+  } catch (err) {
+    if (job.stopped === "") return null;
+    throw err;
+  } finally {
+    videoExport = null;
+    renderScale = savedScale;
+    selectedShapeVec.x = savedSelected;
+    sizeToContainer();
+    scheduleRender();
+  }
+}
+
+// exportVideo draws the view from time 0 for the given seconds and resolves
+// with {blob, silent} (gsl-video.js), or null when cancelVideo ended it: the
+// Export panel's Video (MP4), drawn as drawExport draws.
+//   sound(seconds)        optional; resolves with the AudioBuffer to add
+//   onFrame(t)            called before each frame, for what follows the clock
+//   drawOver(ctx, t, px)  draws on each frame; px is the video's pixels for one
+//                         of the page's
+//   onProgress(share)     the share of the frames done
+export async function exportVideo({ scale, seconds, sound, onFrame = () => {}, drawOver = () => {}, onProgress = () => {} }) {
+  // H.264 stores colour at half size, so both sides are even.
+  return drawExport({ scale, even: true, onFrame, drawOver }, async (drawAt, frame, check) => {
+    const audio = sound ? await sound(seconds) : null;
+    check();
+    const count = Math.max(1, Math.round(seconds * VIDEO_FPS));
+    return encodeVideo({
+      width: frame.width,
+      height: frame.height,
+      count,
+      sound: audio,
+      drawFrame: async (i) => {
+        onProgress(i / count);
+        return drawAt(i / VIDEO_FPS);
+      },
+    });
+  });
+}
+
+// exportStill draws the view once, at the time it shows, and resolves with it as
+// a PNG blob: the Export panel's Image (PNG) As drawn, drawn as drawExport draws.
+//   drawOver(ctx, t, px)  draws on it; px is the image's pixels for one of the
+//                         page's
+export async function exportStill({ scale, drawOver = () => {} }) {
+  return drawExport({ scale, even: false, drawOver }, async (drawAt) => {
+    const frame = await drawAt(getAnimTime());
+    return new Promise((resolve, reject) =>
+      frame.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("the browser made no PNG"))), "image/png"));
   });
 }
 
@@ -2630,6 +2774,12 @@ orthoViewHelper = new OrthoViewHelper({
 cameraRig.listenForRotation();
 
 function handleResize() {
+  // A video's frames are all one size; its end sizes the view again.
+  if (videoExport) return;
+  sizeToContainer();
+}
+
+function sizeToContainer() {
   const w = container.clientWidth;
   const h = container.clientHeight;
   if (w === 0 || h === 0) return;
@@ -3108,6 +3258,7 @@ export function setAnimDuration(seconds) {
 }
 
 export function getAnimTime() {
+    if (videoExport) return videoExport.time;
     const t = getElapsedMs() / 1000;
     // Only once past the end, so the end itself can be scrubbed to and seen.
     return loopSeconds > 0 && t > loopSeconds ? t % loopSeconds : t;
@@ -3409,6 +3560,12 @@ class AudioSystem {
     // values and the noise tile, so the file is what playback sounds like
     // at full volume (before the volume control).
     async renderWav(seconds) {
+        const rendered = await this.renderAudio(seconds);
+        return encodeWav16([rendered.getChannelData(0), rendered.getChannelData(1)], rendered.sampleRate);
+    }
+
+    // renderAudio is renderWav's sound as an AudioBuffer.
+    async renderAudio(seconds) {
         if (!this.jsCode) throw new Error('This program returns no audio');
         await noiseTileReady;
         const sampleRate = 44100;
@@ -3437,7 +3594,7 @@ class AudioSystem {
         // Let the worklet's last messages land before checking them.
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (errors.length) throw new Error(errors[0]);
-        return encodeWav16([rendered.getChannelData(0), rendered.getChannelData(1)], sampleRate);
+        return rendered;
     }
 
     cleanup() {

@@ -61,7 +61,11 @@ in your default WebGPU-capable browser (Chrome 113+, Edge 113+, or Safari 18+ on
   - **Export**: Server-side Dual Contouring / Marching Cubes export (`POST /api/mesh`) with live
     stage progress, as 3MF (each body an object in its Bodies-panel color), GLB (each body a node in
     its Bodies-panel color) or STL (a zip of one STL per body when several are shown). Only the bodies
-    the Bodies panel shows are exported.
+    the Bodies panel shows are exported. `Image (PNG)` path traces the view in the background or,
+    with Render `As drawn`, saves it at once as the viewer draws it, captions included. `Video (MP4)`
+    draws the view in the browser from time 0 to the document's `@duration`, or to the end time
+    without one, at 1/4, 1/2 or 1× the view's size and 30 frames a second, with its captions and
+    sound (`render/gsl-video.js`). The view is held while it runs, and the Export button cancels it.
 
 ## Static Export
 

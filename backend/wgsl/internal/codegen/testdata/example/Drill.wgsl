@@ -47,8 +47,8 @@ fn gsl_remap(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>) -> f32 
   var gsl_feature = 100000.0;
   if (gsl_featureW > 0.0) {
     let holeDia = gsl_param_17_29;
-    let gsl_tmp_35 = min(min(min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -8.6), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 8.6)), max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 8.0, -5.0 - p.z)), max(max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 8.7, -5.0 - p.z), p.z - -4.0)), max(max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -5.0 - (holeDia + 1.0) / 2.0 / 1.0), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_cylinderZ__lift1(p, vector_zero, (holeDia + 1.0) / 2.0, vec3<f32>(0.0, 0.0, 1.0))), p.z - -5.0)), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0)));
-    gsl_feature = gsl_tmp_35 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
+    let gsl_tmp_41 = min(min(min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -8.6), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 8.6)), max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 8.0, -5.0 - p.z)), max(max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 8.7, -5.0 - p.z), p.z - -4.0)), max(max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -5.0 - (holeDia + 1.0) / 2.0 / 1.0), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_cylinderZ__lift1(p, vector_zero, (holeDia + 1.0) / 2.0, vec3<f32>(0.0, 0.0, 1.0))), p.z - -5.0)), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0)));
+    gsl_feature = gsl_tmp_41 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
   }
   return max(builtin_boxCentered__lift1(p, vec3<f32>(0.0, 0.0, -7.0), vec3<f32>(12.0, 12.0, 7.0)), -gsl_feature);
 }
@@ -59,8 +59,8 @@ fn gsl_remap_2(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>) -> f3
   var gsl_feature = 100000.0;
   if (gsl_featureW > 0.0) {
     let holeDia = gsl_param_17_29;
-    let gsl_tmp_36 = min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -8.5), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 8.5)), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0)));
-    gsl_feature = gsl_tmp_36 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
+    let gsl_tmp_42 = min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -8.5), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 8.5)), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0)));
+    gsl_feature = gsl_tmp_42 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
   }
   return max(builtin_boxCentered__lift1(p, vec3<f32>(0.0, 0.0, -7.0), vec3<f32>(12.0, 12.0, 7.0)), -gsl_feature);
 }
@@ -70,8 +70,8 @@ fn gsl_remap_3(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>) -> f3
   let gsl_featureW = gsl_featureWeight(gsl_featureSize);
   var gsl_feature = 100000.0;
   if (gsl_featureW > 0.0) {
-    let gsl_tmp_41 = min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -5.2), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 5.2)), max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 3.3234177, -10.0 - p.z)), max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 3.4, builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -14.042926), vec3<f32>(0.0, 0.0, 1.0), 0.5150381, 0.8571673)));
-    gsl_feature = gsl_tmp_41 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
+    let gsl_tmp_47 = min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -5.2), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 5.2)), max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 3.3234177, -10.0 - p.z)), max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 3.4, builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -14.042926), vec3<f32>(0.0, 0.0, 1.0), 0.5150381, 0.8571673)));
+    gsl_feature = gsl_tmp_47 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
   }
   let tappedTile = max(builtin_gcl_closure_boxCentered__lift1(p, vec3<f32>(0.0, 0.0, -7.0), vec3<f32>(12.0, 12.0, 7.0)), -gsl_feature);
   return tappedTile;
@@ -83,8 +83,8 @@ fn gsl_remap_4(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>) -> f3
   var gsl_feature = 100000.0;
   if (gsl_featureW > 0.0) {
     let holeDia = gsl_param_17_29;
-    let gsl_tmp_46 = min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -7.5), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 7.5)), drill_prismVoid(p, 0.0, max(max(abs(p.x) - 6.0, abs(0.5 * p.x + 0.8660254 * p.y) - 6.0), abs(0.5 * p.x - 0.8660254 * p.y) - 6.0), 6.0)), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0)));
-    gsl_feature = gsl_tmp_46 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
+    let gsl_tmp_52 = min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -7.5), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 7.5)), drill_prismVoid(p, 0.0, max(max(abs(p.x) - 6.0, abs(0.5 * p.x + 0.8660254 * p.y) - 6.0), abs(0.5 * p.x - 0.8660254 * p.y) - 6.0), 6.0)), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0)));
+    gsl_feature = gsl_tmp_52 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
   }
   return max(builtin_boxCentered__lift1(p, vec3<f32>(0.0, 0.0, -7.0), vec3<f32>(12.0, 12.0, 7.0)), -gsl_feature);
 }
@@ -94,8 +94,8 @@ fn gsl_remap_5(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>) -> f3
   let gsl_featureW = gsl_featureWeight(gsl_featureSize);
   var gsl_feature = 100000.0;
   if (gsl_featureW > 0.0) {
-    let gsl_tmp_47 = min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -7.5), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 7.5)), max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 6.0, p.x - 3.6));
-    gsl_feature = gsl_tmp_47 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
+    let gsl_tmp_53 = min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, -7.5), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 7.5)), max(builtin_axis__lift1(p, vector_zero, vec3<f32>(0.0, 0.0, 1.0)) - 6.0, p.x - 3.6));
+    gsl_feature = gsl_tmp_53 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
   }
   return max(builtin_boxCentered__lift1(p, vec3<f32>(0.0, 0.0, -7.0), vec3<f32>(12.0, 12.0, 7.0)), -gsl_feature);
 }
@@ -111,10 +111,10 @@ fn gsl_remap_7(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>) -> f3
   var gsl_feature = 100000.0;
   if (gsl_featureW > 0.0) {
     let holeDia = gsl_param_17_29;
-    let gsl_tmp_61 = length(p.xy);
-    let gsl_tmp_62 = gsl_floored((atan2(p.y, p.x) + 0.5235988), 1.0471976) - 0.5235988;
-    let gsl_tmp_48 = min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, 0.0 - (holeDia + 3.0 + 1.0) / 2.0 / 1.0), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_cylinderZ__lift1(p, vector_zero, (holeDia + 3.0 + 1.0) / 2.0, vec3<f32>(0.0, 0.0, 1.0)))), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0))), gsl_remap_6(vec3<f32>(gsl_tmp_61 * cos(gsl_tmp_62), gsl_tmp_61 * sin(gsl_tmp_62), p.z), gsl_param_17_29, vector_zero));
-    gsl_feature = gsl_tmp_48 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
+    let gsl_tmp_68 = length(p.xy);
+    let gsl_tmp_69 = gsl_floored((atan2(p.y, p.x) + 0.5235988), 1.0471976) - 0.5235988;
+    let gsl_tmp_54 = min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, 0.0 - (holeDia + 3.0 + 1.0) / 2.0 / 1.0), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_cylinderZ__lift1(p, vector_zero, (holeDia + 3.0 + 1.0) / 2.0, vec3<f32>(0.0, 0.0, 1.0)))), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0))), gsl_remap_6(vec3<f32>(gsl_tmp_68 * cos(gsl_tmp_69), gsl_tmp_68 * sin(gsl_tmp_69), p.z), gsl_param_17_29, vector_zero));
+    gsl_feature = gsl_tmp_54 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
   }
   return max(builtin_boxCentered__lift1(p, vec3<f32>(0.0, 0.0, -7.0), vec3<f32>(12.0, 12.0, 7.0)), -gsl_feature);
 }
@@ -125,8 +125,8 @@ fn gsl_remap_8(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>) -> f3
   var gsl_feature = 100000.0;
   if (gsl_featureW > 0.0) {
     let holeDia = gsl_param_17_29;
-    let gsl_tmp_49 = min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, 0.0 - (holeDia + 3.0 + 1.0) / 2.0 / 1.0), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_cylinderZ__lift1(p, vector_zero, (holeDia + 3.0 + 1.0) / 2.0, vec3<f32>(0.0, 0.0, 1.0)))), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0))), max(max(abs(p.y) - 1.8, length(p.xy) - (holeDia / 2.0 + 1.8)), -p.x));
-    gsl_feature = gsl_tmp_49 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
+    let gsl_tmp_55 = min(min(min(100000.0, max(builtin_cone__lift1(p, vec3<f32>(0.0, 0.0, 0.0 - (holeDia + 3.0 + 1.0) / 2.0 / 1.0), vec3<f32>(0.0, 0.0, 1.0), 0.70710677, 0.70710677), builtin_cylinderZ__lift1(p, vector_zero, (holeDia + 3.0 + 1.0) / 2.0, vec3<f32>(0.0, 0.0, 1.0)))), drill_gcl_closure_thru__lift1(p, vector_zero, holeDia, vec3<f32>(0.0, 0.0, 1.0))), max(max(abs(p.y) - 1.8, length(p.xy) - (holeDia / 2.0 + 1.8)), -p.x));
+    gsl_feature = gsl_tmp_55 + (1.0 - gsl_featureW) * 0.5 * gsl_featureSize;
   }
   return max(builtin_boxCentered__lift1(p, vec3<f32>(0.0, 0.0, -7.0), vec3<f32>(12.0, 12.0, 7.0)), -gsl_feature);
 }
@@ -169,29 +169,29 @@ fn color_mixOklab__lift2(t: f32, gsl_lift1: vec3<f32>, gsl_lift2: vec3<f32>) -> 
 fn gsl_remap_10(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>) -> vec3<f32> {
   var gsl_simpleValue = vec3<f32>(0.48, 0.52, 0.58);
   if (gsl_simpleDetail > 0.0) {
-    let gsl_tmp_51 = 6.2831855 * p.z / 1.25;
-    let gsl_tmp_50 = max(length(p.xy), 0.2);
-    gsl_simpleValue = mix(gsl_simpleValue, color_mixOklab__lift2(clamp(-(-min(max(0.6765824 - clamp((acos(clamp(cos(gsl_tmp_51) * p.x / gsl_tmp_50 + sin(gsl_tmp_51) * p.y / gsl_tmp_50, -1.0, 1.0)) / 3.1415927 * 0.625 - 0.078125) * 1.7320508, 0.0, 0.6765824), 0.0), max(0.0, 0.5 * min(min(0.0 - p.z, p.z - -10.0), 5.3531647 - length(p.xy))))) / 0.6765824, 0.0, 1.0) * (1.0 - gsl_dispDrawn), vec3<f32>(0.6121907, -0.0052676746, -0.025598217), vec3<f32>(-0.3107356, 0.0030678916, 0.01491066)), gsl_simpleDetail);
+    let gsl_tmp_57 = 6.2831855 * p.z / 1.25;
+    let gsl_tmp_56 = max(length(p.xy), 0.2);
+    gsl_simpleValue = mix(gsl_simpleValue, color_mixOklab__lift2(clamp(-(-min(max(0.6765824 - clamp((acos(clamp(cos(gsl_tmp_57) * p.x / gsl_tmp_56 + sin(gsl_tmp_57) * p.y / gsl_tmp_56, -1.0, 1.0)) / 3.1415927 * 0.625 - 0.078125) * 1.7320508, 0.0, 0.6765824), 0.0), max(0.0, 0.5 * min(min(0.0 - p.z, p.z - -10.0), 5.3531647 - length(p.xy))))) / 0.6765824, 0.0, 1.0) * (1.0 - gsl_dispDrawn), vec3<f32>(0.6121907, -0.0052676746, -0.025598217), vec3<f32>(-0.3107356, 0.0030678916, 0.01491066)), gsl_simpleDetail);
   }
   return gsl_simpleValue;
 }
 
 fn gsl_remap_11(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>, material_standard: mat4x4<f32>) -> vec4<f32> {
-  let gsl_tmp_53 = 6.2831855 * p.z / 1.25;
-  let gsl_tmp_52 = max(length(p.xy), 0.2);
-  return material_withDisplacement(material_standard, -min(max(0.6765824 - clamp((acos(clamp(cos(gsl_tmp_53) * p.x / gsl_tmp_52 + sin(gsl_tmp_53) * p.y / gsl_tmp_52, -1.0, 1.0)) / 3.1415927 * 0.625 - 0.078125) * 1.7320508, 0.0, 0.6765824), 0.0), max(0.0, 0.5 * min(min(0.0 - p.z, p.z - -10.0), 5.3531647 - length(p.xy)))))[0];
+  let gsl_tmp_60 = 6.2831855 * p.z / 1.25;
+  let gsl_tmp_59 = max(length(p.xy), 0.2);
+  return material_withDisplacement(material_standard, -min(max(0.6765824 - clamp((acos(clamp(cos(gsl_tmp_60) * p.x / gsl_tmp_59 + sin(gsl_tmp_60) * p.y / gsl_tmp_59, -1.0, 1.0)) / 3.1415927 * 0.625 - 0.078125) * 1.7320508, 0.0, 0.6765824), 0.0), max(0.0, 0.5 * min(min(0.0 - p.z, p.z - -10.0), 5.3531647 - length(p.xy)))))[0];
 }
 
 fn gsl_remap_12(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>, material_standard: mat4x4<f32>) -> vec4<f32> {
-  let gsl_tmp_55 = 6.2831855 * p.z / 1.25;
-  let gsl_tmp_54 = max(length(p.xy), 0.2);
-  return material_withDisplacement(material_standard, -min(max(0.6765824 - clamp((acos(clamp(cos(gsl_tmp_55) * p.x / gsl_tmp_54 + sin(gsl_tmp_55) * p.y / gsl_tmp_54, -1.0, 1.0)) / 3.1415927 * 0.625 - 0.078125) * 1.7320508, 0.0, 0.6765824), 0.0), max(0.0, 0.5 * min(min(0.0 - p.z, p.z - -10.0), 5.3531647 - length(p.xy)))))[1];
+  let gsl_tmp_62 = 6.2831855 * p.z / 1.25;
+  let gsl_tmp_61 = max(length(p.xy), 0.2);
+  return material_withDisplacement(material_standard, -min(max(0.6765824 - clamp((acos(clamp(cos(gsl_tmp_62) * p.x / gsl_tmp_61 + sin(gsl_tmp_62) * p.y / gsl_tmp_61, -1.0, 1.0)) / 3.1415927 * 0.625 - 0.078125) * 1.7320508, 0.0, 0.6765824), 0.0), max(0.0, 0.5 * min(min(0.0 - p.z, p.z - -10.0), 5.3531647 - length(p.xy)))))[1];
 }
 
 fn gsl_remap_13(p: vec3<f32>, gsl_param_17_29: f32, vector_zero: vec3<f32>, material_standard: mat4x4<f32>) -> vec4<f32> {
-  let gsl_tmp_57 = 6.2831855 * p.z / 1.25;
-  let gsl_tmp_56 = max(length(p.xy), 0.2);
-  return material_withDisplacement(material_standard, -min(max(0.6765824 - clamp((acos(clamp(cos(gsl_tmp_57) * p.x / gsl_tmp_56 + sin(gsl_tmp_57) * p.y / gsl_tmp_56, -1.0, 1.0)) / 3.1415927 * 0.625 - 0.078125) * 1.7320508, 0.0, 0.6765824), 0.0), max(0.0, 0.5 * min(min(0.0 - p.z, p.z - -10.0), 5.3531647 - length(p.xy)))))[2];
+  let gsl_tmp_64 = 6.2831855 * p.z / 1.25;
+  let gsl_tmp_63 = max(length(p.xy), 0.2);
+  return material_withDisplacement(material_standard, -min(max(0.6765824 - clamp((acos(clamp(cos(gsl_tmp_64) * p.x / gsl_tmp_63 + sin(gsl_tmp_64) * p.y / gsl_tmp_63, -1.0, 1.0)) / 3.1415927 * 0.625 - 0.078125) * 1.7320508, 0.0, 0.6765824), 0.0), max(0.0, 0.5 * min(min(0.0 - p.z, p.z - -10.0), 5.3531647 - length(p.xy)))))[2];
 }
 
 fn builtin_axis__lift1(p: vec3<f32>, origin: vec3<f32>, gsl_lift1: vec3<f32>) -> f32 {
@@ -257,9 +257,10 @@ fn gsl_colorField(p: vec3<f32>, time: f32, gsl_colorIdx: u32, gsl_param_17_29: f
 }
 fn gsl_materialField(p: vec3<f32>, time: f32, gsl_materialIdx: u32, gsl_param_17_29: f32) -> gsl_material {
   if (gsl_materialIdx == 3u) {
+    let gsl_tmp_58 = vec3<f32>(p.x - 13.0, p.y - 13.0, p.z);
     let vector_zero = vec3<f32>(0.0, 0.0, 0.0);
     let material_standard = mat4x4<f32>(vec4<f32>(0.5, 0.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0));
-    let gsl_m = mat4x4<f32>(clamp(gsl_remap_11(vec3<f32>(p.x - 13.0, p.y - 13.0, p.z), gsl_param_17_29, vector_zero, material_standard) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_12(vec3<f32>(p.x - 13.0, p.y - 13.0, p.z), gsl_param_17_29, vector_zero, material_standard) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_13(vec3<f32>(p.x - 13.0, p.y - 13.0, p.z), gsl_param_17_29, vector_zero, material_standard) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0);
+    let gsl_m = mat4x4<f32>(clamp(gsl_remap_11(gsl_tmp_58, gsl_param_17_29, vector_zero, material_standard) * 1.0, vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, 10000.0, 10000.0)), clamp(gsl_remap_12(gsl_tmp_58, gsl_param_17_29, vector_zero, material_standard) * 1.0, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(1.0, 1.0, 1.0, 10000.0)), clamp(gsl_remap_13(gsl_tmp_58, gsl_param_17_29, vector_zero, material_standard) * 1.0, vec4<f32>(0.0, 0.0, -10000.0, 0.0), vec4<f32>(1.0, 10000.0, 10000.0, 10000.0)), vec4<f32>(0.0, 0.0, 0.0, 0.0)); return gsl_material(gsl_m[0], gsl_m[1], gsl_m[2], gsl_m[3], 1.0);
   }
   return gsl_material(vec4<f32>(0.5, 0.0, 1.5, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
 }

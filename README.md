@@ -1,7 +1,13 @@
 # Omega Core SDK (`omega-core`)
 
-[![Cloud Build CI](https://img.shields.io/badge/CI-Cloud%20Build-4285F4?logo=googlecloud&logoColor=white)](https://console.cloud.google.com/cloud-build/builds;region=us-central1?project=gcl-test-475901)
-[![Wheels](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheels.yml/badge.svg?branch=main)](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheels.yml)
+[![Cloud Build CI](https://img.shields.io/github/check-runs/Gradient-Control-Laboratories/omega-core/main?nameFilter=omega-core-main-check%20%28gcl-test-475901%29&label=CI%20%28Cloud%20Build%29&logo=googlecloud&logoColor=white)](https://console.cloud.google.com/cloud-build/builds;region=us-central1?project=gcl-test-475901)
+[![Wheel: Linux x86_64](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-linux-x86_64.yml/badge.svg?branch=main)](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-linux-x86_64.yml)
+[![Wheel: Linux arm64](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-linux-arm64.yml/badge.svg?branch=main)](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-linux-arm64.yml)
+[![Wheel: macOS x86_64](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-macos-x86_64.yml/badge.svg?branch=main)](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-macos-x86_64.yml)
+[![Wheel: macOS arm64](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-macos-arm64.yml/badge.svg?branch=main)](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-macos-arm64.yml)
+[![Wheel: Windows x86_64](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-windows-x86_64.yml/badge.svg?branch=main)](https://github.com/Gradient-Control-Laboratories/omega-core/actions/workflows/wheel-windows-x86_64.yml)
+
+> **Note:** `Wheel (macOS arm64)` occasionally fails due to GitHub-hosted `macos-15` runner capacity constraints rather than code regressions.
 
 <p align="center">
   <a href="doc/assets/showcase/glass.png"><img src="doc/assets/showcase/glass_thumb.png" width="196" alt="Glass"></a>
