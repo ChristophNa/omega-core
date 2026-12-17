@@ -88,6 +88,9 @@ from `1.0.0` onward).
   directly from GCS (`gs://gcl-test-475901-omega-core-ci-artifacts/omega-core/`).
 ### Fixed
 
+- **`gsl` in the wheel no longer offers `gsl serve`**: where no `serve` program is installed beside `gsl` or on
+  PATH, as in the wheel, `gsl --help` leaves `serve` out, and `gsl serve` says that `gsl viewer` opens the viewer
+  instead of saying to run `./tool/build-cli.sh`.
 - **Colour and material fields that grew exponentially when compiled**: an uncoloured `ellipsoid`
   unioned with two or more coloured (or material) shapes took the assembler past 2 GB in about a
   second. The union's field is differentiated through `quadricDistance`'s chained Newton steps,
