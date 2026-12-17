@@ -12,6 +12,11 @@ from `1.0.0` onward).
 
 ### Breaking
 
+- **Removed `program.GetImportFunc` in favor of `*program.Program` (`S7`)**: deleted
+  `program.GetImportFunc` from `program/get_import.go` and updated exported Go SDK signatures
+  (`assembler.AnalyzePackage`, `assembler/ui.Extract`, `assembler/ui.ExtractWithOperands`,
+  `assembler/meshslots.Assign`, `program/refs.CollectMeshReferencesWithImports`) and internal
+  compiler passes to resolve imports directly from `*program.Program` / `prog.Dependencies`.
 - **Removed legacy `uiPoint`, `uiTransform`, `uiDirection`, `uiSpline`, and `uiColor` calls**:
   calling these legacy UI wrapper functions directly in GSL source is now a parse error advising
   users to use `@point`, `@transform`, `@direction`, `@spline`, and `@color` annotations or run

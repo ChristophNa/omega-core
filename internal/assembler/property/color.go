@@ -22,7 +22,7 @@ type fieldSpec struct {
 	rows         int // 0: the value is one vector; K: a list of K vec4 rows
 	fallback     func() *program.Operand
 	clampRow     func(row int, v *program.Operand) *program.Operand
-	constantRows func(pkg *program.Package, getImport program.GetImportFunc) map[int]*program.Operand
+	constantRows func(pkg *program.Package, prog *program.Program) map[int]*program.Operand
 }
 
 var colorSpec = fieldSpec{
@@ -61,21 +61,21 @@ const colorMarker = "gsl__color"
 // single colored object — an uncolored shape grouped with a colored one inside
 // that union inherits the group's color and keeps it when the group is composed
 // further, instead of the whole thing flattening to the leaf colored shapes.
-func ColorFields(pkg *program.Package, getImport program.GetImportFunc) ([]*program.Operand, error) {
-	return propertyFields(pkg, getImport, colorSpec)
+func ColorFields(pkg *program.Package, prog *program.Program) ([]*program.Operand, error) {
+	return propertyFields(pkg, prog, colorSpec)
 }
 
-func propertyFields(pkg *program.Package, getImport program.GetImportFunc, spec fieldSpec) ([]*program.Operand, error) {
-	return layeredPropertyFields(pkg, getImport, spec, nil)
+func propertyFields(pkg *program.Package, prog *program.Program, spec fieldSpec) ([]*program.Operand, error) {
+	return layeredPropertyFields(pkg, prog, spec, nil)
 }
 
 // layeredPropertyFields is propertyFields with each layered shape's value
 // switching by layer (layers.go); lay nil switches nothing.
-func layeredPropertyFields(pkg *program.Package, getImport program.GetImportFunc, spec fieldSpec, lay *layers) ([]*program.Operand, error) {
+func layeredPropertyFields(pkg *program.Package, prog *program.Program, spec fieldSpec, lay *layers) ([]*program.Operand, error) {
 	if pkg == nil || !packageHasProperty(pkg, spec.name) {
 		return nil, nil
 	}
-	r := newResolver(pkg, getImport, spec)
+	r := newResolver(pkg, prog, spec)
 	r.layers = lay
 	if len(pkg.Files) == 0 {
 		return nil, nil
@@ -96,7 +96,7 @@ func layeredPropertyFields(pkg *program.Package, getImport program.GetImportFunc
 // newResolver builds the resolver for one property over pkg: its declarations
 // and the dot-imported (omega) library as the differentiation namespace, with
 // every call that only moves its shape read as the remap it is.
-func newResolver(pkg *program.Package, getImport program.GetImportFunc, spec fieldSpec) *resolver {
+func newResolver(pkg *program.Package, prog *program.Program, spec fieldSpec) *resolver {
 	// The differentiation namespace: primary declarations plus the dot-imported
 	// (omega) library.
 	r := &resolver{
@@ -109,16 +109,16 @@ func newResolver(pkg *program.Package, getImport program.GetImportFunc, spec fie
 		fieldMemo:  map[string]*program.Operand{},
 	}
 	if spec.constantRows != nil {
-		r.constantRows = spec.constantRows(pkg, getImport)
+		r.constantRows = spec.constantRows(pkg, prog)
 	}
 	mergePackageNamespace(pkg, r.decls, r.overloads, nil)
-	if getImport != nil {
+	if prog != nil {
 		// Qualified imports stay opaque to the gradient (a noise oracle is a
 		// given, not something to differentiate through), but a LIST a library
 		// exports — a fastener size table — has to be listable when a shape's
 		// body maps over it, or the map sees one opaque element. See
 		// frame.listElements.
-		r.imports = collectImportNamespaces(pkg, getImport)
+		r.imports = collectImportNamespaces(pkg, prog)
 		for _, f := range pkg.Files {
 			if f == nil {
 				continue
@@ -132,12 +132,12 @@ func newResolver(pkg *program.Package, getImport program.GetImportFunc, spec fie
 					builtinImp = imp
 					continue
 				}
-				if ip, err := getImport(imp.Path); err == nil && ip != nil {
+				if ip, err := lookupImport(prog, imp.Path); err == nil && ip != nil {
 					mergePackageNamespace(ip, r.decls, r.overloads, nil)
 				}
 			}
 			if builtinImp != nil {
-				if ip, err := getImport(builtinImp.Path); err == nil && ip != nil {
+				if ip, err := lookupImport(prog, builtinImp.Path); err == nil && ip != nil {
 					mergePackageNamespace(ip, r.decls, r.overloads, nil)
 				}
 			}

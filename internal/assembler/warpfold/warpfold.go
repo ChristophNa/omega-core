@@ -11,15 +11,16 @@ import (
 	"github.com/Gradient-Control-Laboratories/omega-core/program"
 )
 
-// GraphPackages returns every package in the import graph rooted at root (with optional byte
+// GraphPackages returns every package in the import graph rooted at prog.Primary (with optional byte
 // overrides) that contains any warp-related import or builtin call.
-func GraphPackages(getImport program.GetImportFunc, root *program.Package, overrides map[string][]byte) []WarpGraphPkg {
+func GraphPackages(prog *program.Program, overrides map[string][]byte) []WarpGraphPkg {
 	var out []WarpGraphPkg
+	if prog == nil || prog.Primary == nil {
+		return out
+	}
+	root := prog.Primary
 	if HasWarpCall(root) {
 		out = append(out, WarpGraphPkg{Path: "", Pkg: root})
-	}
-	if getImport == nil || root == nil {
-		return out
 	}
 	resolve := func(path string) *program.Package {
 		if bytes, ok := overrides[path]; ok {
@@ -27,7 +28,7 @@ func GraphPackages(getImport program.GetImportFunc, root *program.Package, overr
 				return p
 			}
 		}
-		child, _ := getImport(path)
+		child, _ := prog.GetImport(path)
 		return child
 	}
 	visited := map[string]bool{}
@@ -307,7 +308,7 @@ func FoldProgram(prog *program.Program, resolver warpfold.WarpResolver) (*progra
 		return prog, nil, nil
 	}
 
-	_, slotResolver := meshslots.Assign(prog.Primary, prog.GetImport)
+	_, slotResolver := meshslots.Assign(prog)
 
 	// Clone & slot-fold the program graph so that mesh slot parameters are constants.
 	foldedProg, err := meshfold.FoldProgramMeshIndices(prog, slotResolver)
@@ -570,7 +571,7 @@ func (f *warpFolder) constScalar(op *program.Operand) (float64, bool) {
 		return v.Value, true
 	}
 	// Invariant: f.prog is guaranteed non-nil by FoldProgram.
-	vals, err := eval.ConstPkgSlotsAt(op, f.pkg, f.pkgPath, f.prog.GetImport, f.slotResolver)
+	vals, err := eval.ConstPkgSlotsAt(op, f.pkg, f.pkgPath, f.prog, f.slotResolver)
 	if err == nil && len(vals) == 1 {
 		return vals[0], true
 	}

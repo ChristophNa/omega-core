@@ -44,9 +44,9 @@ func qrefOp(prefix, name string) *program.Operand {
 	return &program.Operand{T: &program.Operand_Reference{Reference: &program.Reference{Prefix: prefix, Name: name}}}
 }
 
-func foldScalar(t *testing.T, op *program.Package, getImport program.GetImportFunc, slots meshslots.Resolver, e *program.Operand) int {
+func foldScalar(t *testing.T, op *program.Package, prog *program.Program, slots meshslots.Resolver, e *program.Operand) int {
 	t.Helper()
-	vals, err := ConstPkgSlots(e, op, getImport, slots)
+	vals, err := ConstPkgSlots(e, op, prog, slots)
 	if err != nil {
 		t.Fatalf("fold error: %v", err)
 	}
@@ -95,25 +95,22 @@ func TestImportSlotFoldsAcrossImports(t *testing.T) {
 		},
 	}
 
-	getImport := func(path string) (*program.Package, error) {
-		switch path {
-		case "branchA":
-			return branchA, nil
-		case "branchB":
-			return branchB, nil
-		}
-		return nil, nil
+	branchA.Path = "branchA"
+	branchB.Path = "branchB"
+	prog := &program.Program{
+		Primary:      tree,
+		Dependencies: []*program.Package{branchA, branchB},
 	}
 
-	table, resolver := meshslots.Assign(tree, getImport)
+	table, resolver := meshslots.Assign(prog)
 	if len(table) != 3 {
 		t.Fatalf("expected 3 package-local asset imports, got %d: %+v", len(table), table)
 	}
 
-	slotA := foldScalar(t, tree, getImport, resolver, qrefOp("a", "aId"))
-	slotB := foldScalar(t, tree, getImport, resolver, qrefOp("b", "bId"))
-	slotX := foldScalar(t, tree, getImport, resolver, refOp("x"))
-	slotDup := foldScalar(t, tree, getImport, resolver, refOp("dup"))
+	slotA := foldScalar(t, tree, prog, resolver, qrefOp("a", "aId"))
+	slotB := foldScalar(t, tree, prog, resolver, qrefOp("b", "bId"))
+	slotX := foldScalar(t, tree, prog, resolver, refOp("x"))
+	slotDup := foldScalar(t, tree, prog, resolver, refOp("dup"))
 
 	if slotX != slotDup {
 		t.Fatalf("same file must share a slot: x=%d dup=%d", slotX, slotDup)
@@ -146,7 +143,7 @@ func TestImportSlotInList(t *testing.T) {
 			},
 		},
 	}
-	_, resolver := meshslots.Assign(tree, nil)
+	_, resolver := meshslots.Assign(&program.Program{Primary: tree})
 	vals, err := ConstPkgSlots(tree.Files[0].Returns[0], tree, nil, resolver)
 	if err != nil {
 		t.Fatalf("fold list: %v", err)

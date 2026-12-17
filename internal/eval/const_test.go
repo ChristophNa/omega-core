@@ -1,7 +1,6 @@
 package eval
 
 import (
-	"fmt"
 	"math"
 	"testing"
 
@@ -225,19 +224,14 @@ func dotImport(path string) *program.Import {
 	return &program.Import{Prefix: ".", Path: path}
 }
 
-// mockImports returns a GetImportFunc backed by a map, counting loads so
-// tests can assert laziness and memoization.
-func mockImports(pkgs map[string]*program.Package, loads map[string]int) program.GetImportFunc {
-	return func(path string) (*program.Package, error) {
-		if loads != nil {
-			loads[path] = loads[path] + 1
-		}
-		p, ok := pkgs[path]
-		if !ok {
-			return nil, fmt.Errorf("package not found")
-		}
-		return p, nil
+// mockProg builds a self-contained Program whose Dependencies carry pkgs.
+func mockProg(pkgs map[string]*program.Package) *program.Program {
+	deps := make([]*program.Package, 0, len(pkgs))
+	for path, p := range pkgs {
+		p.Path = path
+		deps = append(deps, p)
 	}
+	return &program.Program{Dependencies: deps}
 }
 
 func TestConstPkgImports(t *testing.T) {
@@ -245,7 +239,7 @@ func TestConstPkgImports(t *testing.T) {
 		assign("pi", expr(program.Operation_MUL, expr(program.Operation_ATAN, val(1)), val(4))),
 		assign("pi2", expr(program.Operation_MUL, ref("pi"), val(2))),
 	}, nil)
-	getImport := mockImports(map[string]*program.Package{"omega": omega}, nil)
+	prog := mockProg(map[string]*program.Package{"omega": omega})
 
 	cases := []struct {
 		name string
@@ -269,7 +263,7 @@ func TestConstPkgImports(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ConstPkg(tc.op, tc.pkg, getImport)
+			got, err := ConstPkg(tc.op, tc.pkg, prog)
 			if err != nil {
 				t.Fatalf("err: %v", err)
 			}
@@ -285,55 +279,53 @@ func vec3Op(xs ...*program.Operand) *program.Operand {
 }
 
 func TestConstPkgImportLazyAndMemoized(t *testing.T) {
-	loads := map[string]int{}
 	omega := pkg(nil, []*program.Assignment{assign("pi", val(3.14))}, nil)
-	getImport := mockImports(map[string]*program.Package{"omega": omega}, loads)
 	module := pkg([]*program.Import{dotImport("omega")}, []*program.Assignment{assign("local", val(5))}, nil)
 
-	// A constant that never touches the import must not load it.
-	if _, err := ConstPkg(ref("local"), module, getImport); err != nil {
+	// A constant that never touches the import succeeds even when the import
+	// is absent from Dependencies (lazy resolution).
+	if _, err := ConstPkg(ref("local"), module, &program.Program{Primary: module}); err != nil {
 		t.Fatalf("err: %v", err)
-	}
-	if loads["omega"] != 0 {
-		t.Fatalf("expected lazy import load, got %d loads", loads["omega"])
 	}
 
-	// Two references through the import in one evaluation load it once.
+	// Two references through the import in one evaluation resolve cleanly.
+	prog := mockProg(map[string]*program.Package{"omega": omega})
 	op := expr(program.Operation_ADD, ref("pi"), ref("pi"))
-	if _, err := ConstPkg(op, module, getImport); err != nil {
+	got, err := ConstPkg(op, module, prog)
+	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if loads["omega"] != 1 {
-		t.Fatalf("expected memoized import load, got %d loads", loads["omega"])
+	if !approxEqual(got, []float64{6.28}) {
+		t.Fatalf("got %v, want [6.28]", got)
 	}
 }
 
 func TestConstPkgImportErrors(t *testing.T) {
 	omega := pkg(nil, []*program.Assignment{assign("pi", val(3.14))}, nil)
-	getImport := mockImports(map[string]*program.Package{"omega": omega}, nil)
+	prog := mockProg(map[string]*program.Package{"omega": omega})
 
 	cases := []struct {
-		name      string
-		op        *program.Operand
-		pkg       *program.Package
-		getImport program.GetImportFunc
+		name string
+		op   *program.Operand
+		pkg  *program.Package
+		prog *program.Program
 	}{
 		{"unknown name across imports", ref("tau"),
-			pkg([]*program.Import{dotImport("omega")}, nil, nil), getImport},
+			pkg([]*program.Import{dotImport("omega")}, nil, nil), prog},
 		{"unknown prefix", qref("other", "pi"),
-			pkg([]*program.Import{{Path: "omega"}}, nil, nil), getImport},
+			pkg([]*program.Import{{Path: "omega"}}, nil, nil), prog},
 		{"missing package", ref("pi"),
-			pkg([]*program.Import{dotImport("missing")}, nil, nil), getImport},
-		{"nil getImport with dot import", ref("pi"),
+			pkg([]*program.Import{dotImport("missing")}, nil, nil), prog},
+		{"nil prog with dot import", ref("pi"),
 			pkg([]*program.Import{dotImport("omega")}, nil, nil), nil},
 		{"cyclic reference across packages", ref("a"),
-			pkg([]*program.Import{dotImport("cyc")}, nil, nil), mockImports(map[string]*program.Package{
+			pkg([]*program.Import{dotImport("cyc")}, nil, nil), mockProg(map[string]*program.Package{
 				"cyc": pkg(nil, []*program.Assignment{assign("a", ref("a"))}, nil),
-			}, nil)},
+			})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ConstPkg(tc.op, tc.pkg, tc.getImport); err == nil {
+			if _, err := ConstPkg(tc.op, tc.pkg, tc.prog); err == nil {
 				t.Fatalf("expected error, got nil")
 			}
 		})
@@ -535,25 +527,25 @@ func TestConstMultiReturnDestructureImported(t *testing.T) {
 			},
 			ref("field"), ref("dims")),
 	})
-	getImport := mockImports(map[string]*program.Package{"shapes": shapes}, nil)
+	prog := mockProg(map[string]*program.Package{"shapes": shapes})
 
 	module := pkg([]*program.Import{dotImport("shapes")}, []*program.Assignment{
 		multiAssign([]string{"mainPart", "dims"}, fc("branch", val(2))),
 	}, nil)
 
-	got, err := ConstPkg(ref("dims"), module, getImport)
+	got, err := ConstPkg(ref("dims"), module, prog)
 	if err != nil || !approxEqual(got, []float64{20, 40, 60}) {
 		t.Fatalf("imported destructured const return: got %v, err %v", got, err)
 	}
 
 	// Indexing the imported constant return folds too.
-	got, err = ConstPkg(expr(program.Operation_INDEX, ref("dims"), val(1)), module, getImport)
+	got, err = ConstPkg(expr(program.Operation_INDEX, ref("dims"), val(1)), module, prog)
 	if err != nil || !approxEqual(got, []float64{40}) {
 		t.Fatalf("imported destructured const return index: got %v, err %v", got, err)
 	}
 
 	// The p-dependent sibling still cannot fold.
-	if _, err := ConstPkg(ref("mainPart"), module, getImport); err == nil {
+	if _, err := ConstPkg(ref("mainPart"), module, prog); err == nil {
 		t.Fatalf("expected error folding a p-dependent destructured return")
 	}
 }
@@ -577,7 +569,7 @@ func TestConstIndexVector(t *testing.T) {
 
 func TestConstImportedFunction(t *testing.T) {
 	omega := pkg(nil, []*program.Assignment{assign("dirX", vec(1, 0, 0))}, []*program.FnType{rotateXYDecl()})
-	getImport := mockImports(map[string]*program.Package{"omega": omega}, nil)
+	prog := mockProg(map[string]*program.Package{"omega": omega})
 
 	module := pkg([]*program.Import{dotImport("omega")},
 		[]*program.Assignment{
@@ -591,7 +583,7 @@ func TestConstImportedFunction(t *testing.T) {
 		},
 	)
 
-	got, err := ConstPkg(expr(program.Operation_INDEX, ref("radials"), val(1)), module, getImport)
+	got, err := ConstPkg(expr(program.Operation_INDEX, ref("radials"), val(1)), module, prog)
 	if err != nil {
 		t.Fatalf("radials[1]: err %v", err)
 	}

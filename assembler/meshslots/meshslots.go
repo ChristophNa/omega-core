@@ -72,16 +72,21 @@ type slotKey struct {
 	path    string
 }
 
-// Assign walks pkg and its imports, assigns a stable slot to each distinct
-// asset import expression, and returns the table (in slot order) plus a
-// resolver. Slots start above any author-chosen numbered index found in the
-// graph so the expression form coexists with the legacy `importStep N` form.
-func Assign(pkg *program.Package, getImport program.GetImportFunc) ([]Import, Resolver) {
+// Assign walks prog.Primary and its imports in prog.Dependencies, assigns a
+// stable slot to each distinct asset import expression, and returns the table
+// (in slot order) plus a resolver. Slots start above any author-chosen
+// numbered index found in the graph so the expression form coexists with the
+// legacy `importStep N` form.
+func Assign(prog *program.Program) ([]Import, Resolver) {
+	if prog == nil || prog.Primary == nil {
+		return nil, func(string, string, string) (int, bool) { return 0, false }
+	}
+	pkg := prog.Primary
 	w := &walker{
-		getImport: getImport,
-		index:     map[slotKey]int{},
-		visited:   map[string]bool{},
-		nextSlot:  maxAuthorIndex(pkg, getImport) + 1,
+		prog:     prog,
+		index:    map[slotKey]int{},
+		visited:  map[string]bool{},
+		nextSlot: maxAuthorIndex(prog) + 1,
 	}
 	w.walkPackage(pkg, pkg.Path)
 
@@ -96,11 +101,11 @@ func Assign(pkg *program.Package, getImport program.GetImportFunc) ([]Import, Re
 }
 
 type walker struct {
-	getImport program.GetImportFunc
-	index     map[slotKey]int
-	imports   []Import
-	visited   map[string]bool
-	nextSlot  int
+	prog     *program.Program
+	index    map[slotKey]int
+	imports  []Import
+	visited  map[string]bool
+	nextSlot int
 }
 
 func (w *walker) record(pkgPath, kind, path string) {
@@ -147,7 +152,7 @@ func (w *walker) walkPackage(pkg *program.Package, pkgPath string) {
 			w.walkOperand(r, pkgPath)
 		}
 	}
-	if w.getImport == nil {
+	if w.prog == nil {
 		return
 	}
 	for _, file := range pkg.Files {
@@ -159,7 +164,7 @@ func (w *walker) walkPackage(pkg *program.Package, pkgPath string) {
 				continue
 			}
 			w.visited[imp.Path] = true
-			child, err := w.getImport(imp.Path)
+			child, err := w.prog.GetImport(imp.Path)
 			if err != nil || child == nil {
 				continue
 			}
@@ -232,7 +237,10 @@ func (w *walker) walkOperand(op *program.Operand, pkgPath string) {
 
 // maxAuthorIndex returns the largest author-chosen index across the graph's
 // legacy numbered imports, or -1 if there are none.
-func maxAuthorIndex(pkg *program.Package, getImport program.GetImportFunc) int {
+func maxAuthorIndex(prog *program.Program) int {
+	if prog == nil || prog.Primary == nil {
+		return -1
+	}
 	max := -1
 	visited := map[string]bool{}
 	var walk func(p *program.Package)
@@ -255,9 +263,6 @@ func maxAuthorIndex(pkg *program.Package, getImport program.GetImportFunc) int {
 				}
 			}
 		}
-		if getImport == nil {
-			return
-		}
 		for _, file := range p.Files {
 			if file == nil {
 				continue
@@ -267,13 +272,13 @@ func maxAuthorIndex(pkg *program.Package, getImport program.GetImportFunc) int {
 					continue
 				}
 				visited[imp.Path] = true
-				child, err := getImport(imp.Path)
+				child, err := prog.GetImport(imp.Path)
 				if err == nil {
 					walk(child)
 				}
 			}
 		}
 	}
-	walk(pkg)
+	walk(prog.Primary)
 	return max
 }

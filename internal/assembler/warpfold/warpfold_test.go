@@ -105,12 +105,10 @@ func TestGraphPackages(t *testing.T) {
 			Imports: []*program.Import{{Path: "branches/b1"}},
 		}},
 	}
-	pkgs := GraphPackages(func(path string) (*program.Package, error) {
-		if path == "branches/b1" {
-			return dep, nil
-		}
-		return nil, nil
-	}, root, nil)
+	pkgs := GraphPackages(&program.Program{
+		Primary:      root,
+		Dependencies: []*program.Package{dep},
+	}, nil)
 	if len(pkgs) != 1 || pkgs[0].Path != "branches/b1" {
 		t.Fatalf("GraphPackages = %+v, want [branches/b1]", pkgs)
 	}

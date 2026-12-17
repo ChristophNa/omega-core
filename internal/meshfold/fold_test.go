@@ -63,25 +63,21 @@ func TestFoldingGetImportStripsImportStep(t *testing.T) {
 			},
 		},
 	}
-	getImport := func(path string) (*program.Package, error) {
-		if path == "parts/x" {
-			return branch, nil
-		}
-		return nil, nil
-	}
-	_, resolver := meshslots.Assign(&program.Package{
-		Files: []*program.PackageFile{
-			{
-				Imports: []*program.Import{{Path: "parts/x"}},
+	branch.Path = "parts/x"
+	prog := &program.Program{
+		Primary: &program.Package{
+			Files: []*program.PackageFile{
+				{
+					Imports: []*program.Import{{Path: "parts/x"}},
+				},
 			},
 		},
-	}, getImport)
+		Dependencies: []*program.Package{branch},
+	}
+	_, resolver := meshslots.Assign(prog)
 	slot, _ := resolver("parts/x", "step", "f.stp")
 
-	folded, err := FoldingGetImport(getImport, resolver)("parts/x")
-	if err != nil {
-		t.Fatalf("folding getImport: %v", err)
-	}
+	folded := FoldMeshIndicesAt(branch, "parts/x", prog, resolver)
 	// importId decl must be the literal slot, not an importStep call.
 	rhs := folded.Files[0].Assignments[0].Expression
 	if v, ok := rhs.T.(*program.Operand_Value); !ok || int(v.Value) != slot {
@@ -121,7 +117,7 @@ func TestFoldMeshIndices(t *testing.T) {
 			},
 		},
 	}
-	_, resolver := meshslots.Assign(pkg, nil)
+	_, resolver := meshslots.Assign(&program.Program{Primary: pkg})
 	slot, _ := resolver("", "step", "part.stp")
 
 	folded := FoldMeshIndices(pkg, nil, resolver)

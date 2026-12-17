@@ -598,11 +598,6 @@ defined in [README.md](../README.md):
     fixtures, emit compiler deprecation warnings in `parser/internal/parser2/legacy_scene.go` when
     legacy comments are parsed, and subsequently delete `legacy_scene.go`.
 
-- [ ] **S7. Make `program.Program` Self-Contained & Remove `program.GetImportFunc` / Global Fallback**
-  - *(Global `stdPackage(path)` fallback removed from `(*Program).GetImport` in `program/get_import.go`
-    and synthetic test fixtures updated; remaining:)* remove `program.GetImportFunc` once callers
-    resolve imports directly from `prog.Dependencies`.
-
 - [ ] **S10. Replace WGSL Backend Regexes, `NumericOp.Codegen` & Post-Unrolling Fallbacks**
   - Replace regex type-name and identifier parsing (`arrayTypeRE`, `matrixTypeRE`,
     `detailValueNameRE`, `simpleValueNameRE`, and `backend/wgsl/host.go` `sdShapeSig`/`var<private>`)
@@ -1070,3 +1065,10 @@ item IDs and historical measurements.
     `internal/link` to reject bare undefined stdlib prefixes and convert swizzle accesses on
     shadowing variables; gated `internal/types` lazy package lookup on `gsllibs.PathForPrefix`;
     and replaced `gsllibs.All()` in `eval.isAutoImportable` with O(1) `gsllibs.PathForPrefix`.
+
+- [x] **S7. Make `program.Program` Self-Contained & Remove `program.GetImportFunc` / Global Fallback**
+  - Removed the global `stdPackage(path)` fallback from `(*program.Program).GetImport` and deleted
+    `program.GetImportFunc`, updating `program/refs`, `assembler/*`, `internal/eval`,
+    `internal/meshfold`, `internal/assembler/{property,propval,warpfold}`, `backend/wgsl`,
+    `tool/materialswatch`, and synthetic test fixtures to resolve imports directly from
+    `prog.Dependencies`.

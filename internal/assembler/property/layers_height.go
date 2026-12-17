@@ -27,7 +27,7 @@ type scope struct {
 
 // indexScopes records the primary package and every package it imports,
 // transitively, as scopes.
-func (l *layers) indexScopes(getImport program.GetImportFunc) {
+func (l *layers) indexScopes(prog *program.Program) {
 	l.scopes = map[string]*scope{}
 	var visit func(key string, pkg *program.Package)
 	visit = func(key string, pkg *program.Package) {
@@ -51,10 +51,10 @@ func (l *layers) indexScopes(getImport program.GetImportFunc) {
 				} else {
 					s.prefixes[imp.PrefixOrSimpleName()] = imp.Path
 				}
-				if _, done := l.scopes[imp.Path]; done || getImport == nil {
+				if _, done := l.scopes[imp.Path]; done || prog == nil {
 					continue
 				}
-				if ip, err := getImport(imp.Path); err == nil && ip != nil {
+				if ip, err := lookupImport(prog, imp.Path); err == nil && ip != nil {
 					visit(imp.Path, ip)
 				}
 			}
@@ -63,10 +63,10 @@ func (l *layers) indexScopes(getImport program.GetImportFunc) {
 	visit(primaryScope, l.pkg)
 	// The builder imports matrix and vector without an import statement.
 	for _, auto := range []string{"matrix", "vector"} {
-		if _, done := l.scopes[auto]; done || getImport == nil {
+		if _, done := l.scopes[auto]; done || prog == nil {
 			continue
 		}
-		if ip, err := getImport(auto); err == nil && ip != nil {
+		if ip, err := lookupImport(prog, auto); err == nil && ip != nil {
 			visit(auto, ip)
 		}
 	}

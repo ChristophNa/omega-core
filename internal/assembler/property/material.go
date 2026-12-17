@@ -32,8 +32,8 @@ var materialSpec = fieldSpec{
 // materialConstantRows returns the rows known to be constant across pkg so the
 // resolver skips blending them. When pkg never calls material.withLay, the lay
 // row is identically zero everywhere.
-func materialConstantRows(pkg *program.Package, getImport program.GetImportFunc) map[int]*program.Operand {
-	if !usesCall(pkg, getImport, layFunction) {
+func materialConstantRows(pkg *program.Package, prog *program.Program) map[int]*program.Operand {
+	if !usesCall(pkg, prog, layFunction) {
 		return map[int]*program.Operand{materialLayRow: vec4Literal(0, 0, 0, 0)}
 	}
 	return nil
@@ -78,6 +78,6 @@ func vec4Literal(a, b, c, d float64) *program.Operand {
 // materialRows vec4 rows), or nil for a return that references no shape with a
 // material (the renderer uses its default). Blended row by row with the same
 // ∂D/∂dᵢ weights, over the material units — independent of the color units.
-func MaterialFields(pkg *program.Package, getImport program.GetImportFunc) ([]*program.Operand, error) {
-	return propertyFields(pkg, getImport, materialSpec)
+func MaterialFields(pkg *program.Package, prog *program.Program) ([]*program.Operand, error) {
+	return propertyFields(pkg, prog, materialSpec)
 }

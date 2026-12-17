@@ -42,20 +42,9 @@ func Validate(prog *program.Program) error {
 		return nil
 	}
 
-	// Constant properties may name an imported constant (.max = tau), so the
-	// evaluator reads imports from the packages collection already loaded.
-	getImport := func(path string) (*program.Package, error) {
-		for _, dep := range prog.Dependencies {
-			if dep != nil && dep.Path == path {
-				return dep, nil
-			}
-		}
-		return nil, nil
-	}
-
 	// 1. Validate property assignments and values across primary and dependencies
 	for _, pkg := range allPackages(prog) {
-		if err := validatePackage(pkg, getImport); err != nil {
+		if err := validatePackage(pkg, prog); err != nil {
 			return err
 		}
 	}
@@ -74,7 +63,7 @@ func allPackages(prog *program.Program) []*program.Package {
 	return pkgs
 }
 
-func validatePackage(pkg *program.Package, getImport program.GetImportFunc) error {
+func validatePackage(pkg *program.Package, prog *program.Program) error {
 	if pkg == nil {
 		return nil
 	}
@@ -86,14 +75,14 @@ func validatePackage(pkg *program.Package, getImport program.GetImportFunc) erro
 
 		// Top-level assignments
 		for _, a := range f.Assignments {
-			if err := validateAssignment(a, true, pkg, f, getImport); err != nil {
+			if err := validateAssignment(a, true, pkg, f, prog); err != nil {
 				return err
 			}
 		}
 
 		// Function-level assignments
 		for _, ft := range f.FnTypes {
-			if err := validateFnType(ft, pkg, f, getImport); err != nil {
+			if err := validateFnType(ft, pkg, f, prog); err != nil {
 				return err
 			}
 		}
@@ -102,7 +91,7 @@ func validatePackage(pkg *program.Package, getImport program.GetImportFunc) erro
 	return nil
 }
 
-func validateFnType(ft *program.FnType, pkg *program.Package, file *program.PackageFile, getImport program.GetImportFunc) error {
+func validateFnType(ft *program.FnType, pkg *program.Package, file *program.PackageFile, prog *program.Program) error {
 	if ft == nil {
 		return nil
 	}
@@ -121,11 +110,11 @@ func validateFnType(ft *program.FnType, pkg *program.Package, file *program.Pack
 				if param.Range.Min == nil || param.Range.Max == nil {
 					return fileErr(file, param.Range.Start, fmt.Sprintf("parameter %q @range requires both min and max bounds", param.Name))
 				}
-				minVals, err := evalConstExpr(param.Range.Min, pkg, getImport)
+				minVals, err := evalConstExpr(param.Range.Min, pkg, prog)
 				if err != nil {
 					return fileErr(file, param.Range.Min.Start, fmt.Sprintf("parameter %q range min must evaluate to a compile-time constant: %v", param.Name, err))
 				}
-				maxVals, err := evalConstExpr(param.Range.Max, pkg, getImport)
+				maxVals, err := evalConstExpr(param.Range.Max, pkg, prog)
 				if err != nil {
 					return fileErr(file, param.Range.Max.Start, fmt.Sprintf("parameter %q range max must evaluate to a compile-time constant: %v", param.Name, err))
 				}
@@ -137,12 +126,12 @@ func validateFnType(ft *program.FnType, pkg *program.Package, file *program.Pack
 				}
 			}
 			for _, a := range fn.Assignments {
-				if err := validateAssignment(a, false, pkg, file, getImport); err != nil {
+				if err := validateAssignment(a, false, pkg, file, prog); err != nil {
 					return err
 				}
 			}
 			for _, nested := range fn.FnTypes {
-				if err := validateFnType(nested, pkg, file, getImport); err != nil {
+				if err := validateFnType(nested, pkg, file, prog); err != nil {
 					return err
 				}
 			}
@@ -151,7 +140,7 @@ func validateFnType(ft *program.FnType, pkg *program.Package, file *program.Pack
 	return nil
 }
 
-func validateAssignment(a *program.Assignment, isTopLevel bool, pkg *program.Package, file *program.PackageFile, getImport program.GetImportFunc) error {
+func validateAssignment(a *program.Assignment, isTopLevel bool, pkg *program.Package, file *program.PackageFile, prog *program.Program) error {
 	// Validate explicit @range annotation if present
 	if a.Range != nil {
 		if !isTopLevel {
@@ -163,11 +152,11 @@ func validateAssignment(a *program.Assignment, isTopLevel bool, pkg *program.Pac
 		if a.Range.Min == nil || a.Range.Max == nil {
 			return fileErr(file, a.Range.Start, "range annotation requires both min and max bounds")
 		}
-		minVals, err := evalConstExpr(a.Range.Min, pkg, getImport)
+		minVals, err := evalConstExpr(a.Range.Min, pkg, prog)
 		if err != nil {
 			return fileErr(file, a.Range.Min.Start, fmt.Sprintf("range min must evaluate to a compile-time constant: %v", err))
 		}
-		maxVals, err := evalConstExpr(a.Range.Max, pkg, getImport)
+		maxVals, err := evalConstExpr(a.Range.Max, pkg, prog)
 		if err != nil {
 			return fileErr(file, a.Range.Max.Start, fmt.Sprintf("range max must evaluate to a compile-time constant: %v", err))
 		}
@@ -178,7 +167,7 @@ func validateAssignment(a *program.Assignment, isTopLevel bool, pkg *program.Pac
 			return fileErr(file, a.Range.Min.Start, fmt.Sprintf("range min (%v) must be less than max (%v)", minVals[0], maxVals[0]))
 		}
 		if a.Range.Period != nil {
-			pVals, err := evalConstExpr(a.Range.Period, pkg, getImport)
+			pVals, err := evalConstExpr(a.Range.Period, pkg, prog)
 			if err != nil {
 				return fileErr(file, a.Range.Period.Start, fmt.Sprintf("range period must evaluate to a compile-time constant: %v", err))
 			}
@@ -187,7 +176,7 @@ func validateAssignment(a *program.Assignment, isTopLevel bool, pkg *program.Pac
 			}
 		}
 		if a.Expression != nil {
-			initVals, err := evalConstExpr(a.Expression, pkg, getImport)
+			initVals, err := evalConstExpr(a.Expression, pkg, prog)
 			if err == nil && len(initVals) == 1 {
 				if initVals[0] < minVals[0] || initVals[0] > maxVals[0] {
 					return fileErr(file, a.Expression.Start, fmt.Sprintf("slider default value %v is outside range [%v, %v]", initVals[0], minVals[0], maxVals[0]))
@@ -248,7 +237,7 @@ func validateAssignment(a *program.Assignment, isTopLevel bool, pkg *program.Pac
 				return fileErr(file, boxProp.Start, fmt.Sprintf("cannot assign .box to scalar variable %q", v.Name))
 			}
 
-			if err := validateBoxProperty(boxProp, v.Name, pkg, file, getImport); err != nil {
+			if err := validateBoxProperty(boxProp, v.Name, pkg, file, prog); err != nil {
 				return err
 			}
 		}
@@ -258,7 +247,7 @@ func validateAssignment(a *program.Assignment, isTopLevel bool, pkg *program.Pac
 			if isScalarTarget(a.Expression) {
 				return fileErr(file, colorProp.Start, fmt.Sprintf("cannot assign .color to scalar variable %q", v.Name))
 			}
-			if err := validateColorProperty(colorProp, v.Name, pkg, file, getImport); err != nil {
+			if err := validateColorProperty(colorProp, v.Name, pkg, file, prog); err != nil {
 				return err
 			}
 		}
@@ -274,7 +263,7 @@ func validateAssignment(a *program.Assignment, isTopLevel bool, pkg *program.Pac
 	return nil
 }
 
-func validateBoxProperty(boxProp *program.Property, varName string, pkg *program.Package, file *program.PackageFile, getImport program.GetImportFunc) error {
+func validateBoxProperty(boxProp *program.Property, varName string, pkg *program.Package, file *program.PackageFile, prog *program.Program) error {
 	op := boxProp.Expression
 	if op == nil {
 		return fileErr(file, boxProp.Start, fmt.Sprintf("property .box on variable %q has no expression", varName))
@@ -312,8 +301,8 @@ func validateBoxProperty(boxProp *program.Property, varName string, pkg *program
 		}
 
 		// Constant extent evaluation if both fold
-		loVals, errLo := evalConstExpr(loOp, pkg, getImport)
-		hiVals, errHi := evalConstExpr(hiOp, pkg, getImport)
+		loVals, errLo := evalConstExpr(loOp, pkg, prog)
+		hiVals, errHi := evalConstExpr(hiOp, pkg, prog)
 		if errLo == nil && errHi == nil && len(loVals) == 3 && len(hiVals) == 3 {
 			axisNames := []string{"x", "y", "z"}
 			for i := 0; i < 3; i++ {
@@ -348,7 +337,7 @@ func validateBoxProperty(boxProp *program.Property, varName string, pkg *program
 	return fileErr(file, boxProp.Start, fmt.Sprintf("invalid value for .box property on variable %q", varName))
 }
 
-func validateColorProperty(colorProp *program.Property, varName string, pkg *program.Package, file *program.PackageFile, getImport program.GetImportFunc) error {
+func validateColorProperty(colorProp *program.Property, varName string, pkg *program.Package, file *program.PackageFile, prog *program.Program) error {
 	op := colorProp.Expression
 	if op == nil {
 		return fileErr(file, colorProp.Start, fmt.Sprintf("property .color on variable %q has no expression", varName))
@@ -381,7 +370,7 @@ func validateColorProperty(colorProp *program.Property, varName string, pkg *pro
 
 	// Constant expressions (such as imported color constants or arithmetic):
 	// verify the folded value is a 3-element RGB vector in [0.0, 1.0].
-	vals, err := evalConstExpr(op, pkg, getImport)
+	vals, err := evalConstExpr(op, pkg, prog)
 	if err == nil {
 		if len(vals) != 3 {
 			return colorLengthErr(file, colorProp.Start, varName, len(vals))
@@ -520,14 +509,14 @@ func isCollectionOrShapeTarget(op *program.Operand) bool {
 	return false
 }
 
-func evalConstExpr(op *program.Operand, pkg *program.Package, getImport program.GetImportFunc) ([]float64, error) {
+func evalConstExpr(op *program.Operand, pkg *program.Package, prog *program.Program) ([]float64, error) {
 	if op == nil {
 		return nil, fmt.Errorf("nil operand")
 	}
 	if valOp, ok := op.T.(*program.Operand_Value); ok && valOp != nil {
 		return []float64{valOp.Value}, nil
 	}
-	return eval.ConstPkg(op, pkg, getImport)
+	return eval.ConstPkg(op, pkg, prog)
 }
 
 func fileErr(file *program.PackageFile, loc *program.Location, msg string) error {

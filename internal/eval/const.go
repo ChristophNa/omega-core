@@ -4,7 +4,7 @@
 // numeric values before dispatch — for example, extracting mesh() placement
 // transforms in the canvas agent. Only a side-effect-free, runtime-independent
 // subset of GSL is supported: literals, references to top-level constant
-// assignments (including constants from imported packages when a GetImportFunc
+// assignments (including constants from imported packages when a *program.Program
 // is supplied via ConstPkg), arithmetic and trig ops, vector and list
 // construction, swizzles, indexing, a whitelist of math builtins, calls to
 // user-defined single-return functions whose bodies are simple assignments
@@ -44,11 +44,11 @@ func Const(op *program.Operand, assignments []*program.Assignment, fnTypes []*pr
 // ConstPkg is Const with import support: references that do not resolve to one
 // of the package's own top-level constants are looked up in dot-imported
 // packages, and qualified references (prefix.name) resolve through the
-// matching prefixed import. Imported packages are loaded lazily via getImport,
-// so programs whose constant expressions never touch an import do not require
-// one to be loadable. A nil getImport behaves like Const.
-func ConstPkg(op *program.Operand, pkg *program.Package, getImport program.GetImportFunc) ([]float64, error) {
-	return ConstPkgSlots(op, pkg, getImport, nil)
+// matching prefixed import. Imported packages are resolved from prog.Dependencies
+// lazily, so programs whose constant expressions never touch an import do not
+// require one to be present. A nil prog behaves like Const.
+func ConstPkg(op *program.Operand, pkg *program.Package, prog *program.Program) ([]float64, error) {
+	return ConstPkgSlots(op, pkg, prog, nil)
 }
 
 // ConstPkgSlots is ConstPkg with mesh-asset slot resolution: an
@@ -56,16 +56,16 @@ func ConstPkg(op *program.Operand, pkg *program.Package, getImport program.GetIm
 // resolver assigns to (declaring package, kind, path). Pass the resolver from
 // meshslots.Assign over the same module graph. A nil resolver makes those
 // expressions unfoldable (an error), matching ConstPkg.
-func ConstPkgSlots(op *program.Operand, pkg *program.Package, getImport program.GetImportFunc, slots meshslots.Resolver) ([]float64, error) {
-	return ConstPkgSlotsAt(op, pkg, pkg.Path, getImport, slots)
+func ConstPkgSlots(op *program.Operand, pkg *program.Package, prog *program.Program, slots meshslots.Resolver) ([]float64, error) {
+	return ConstPkgSlotsAt(op, pkg, pkg.Path, prog, slots)
 }
 
 // ConstPkgSlotsAt evaluates an imported package with its module path.
-func ConstPkgSlotsAt(op *program.Operand, pkg *program.Package, pkgPath string, getImport program.GetImportFunc, slots meshslots.Resolver) ([]float64, error) {
-	prog := &program.Program{
+func ConstPkgSlotsAt(op *program.Operand, pkg *program.Package, pkgPath string, prog *program.Program, slots meshslots.Resolver) ([]float64, error) {
+	initProg := &program.Program{
 		Primary: pkg,
 	}
-	progScope, err := scope.Init(prog)
+	progScope, err := scope.Init(initProg)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +73,7 @@ func ConstPkgSlotsAt(op *program.Operand, pkg *program.Package, pkgPath string, 
 		progScope:  progScope,
 		cur:        progScope.Primary,
 		pkgPaths:   map[*scope.PkgScope]string{progScope.Primary: pkgPath},
-		getImport:  getImport,
+		prog:       prog,
 		evaluating: make(map[evalKey]bool),
 		calls:      make(map[callKey]bool),
 		slots:      slots,
@@ -89,11 +89,11 @@ func ConstPkgSlotsAt(op *program.Operand, pkg *program.Package, pkgPath string, 
 // value per element. A vector yields one scalar per component; a list (e.g.
 // a map whose function returns vectors) yields one value per element, each
 // possibly a vector. A scalar yields a single element.
-func ConstElementsPkg(op *program.Operand, pkg *program.Package, getImport program.GetImportFunc) ([][]float64, error) {
-	prog := &program.Program{
+func ConstElementsPkg(op *program.Operand, pkg *program.Package, prog *program.Program) ([][]float64, error) {
+	initProg := &program.Program{
 		Primary: pkg,
 	}
-	progScope, err := scope.Init(prog)
+	progScope, err := scope.Init(initProg)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func ConstElementsPkg(op *program.Operand, pkg *program.Package, getImport progr
 		progScope:  progScope,
 		cur:        progScope.Primary,
 		pkgPaths:   map[*scope.PkgScope]string{progScope.Primary: pkg.Path},
-		getImport:  getImport,
+		prog:       prog,
 		evaluating: make(map[evalKey]bool),
 		calls:      make(map[callKey]bool),
 	}
@@ -138,7 +138,7 @@ type constCtx struct {
 	progScope  *scope.ProgScope
 	cur        *scope.PkgScope // scope of the package whose operand is being evaluated
 	pkgPaths   map[*scope.PkgScope]string
-	getImport  program.GetImportFunc
+	prog       *program.Program
 	evaluating map[evalKey]bool   // declaration cycle detection
 	calls      map[callKey]bool   // in-flight user calls (recursion detection)
 	slots      meshslots.Resolver // resolves importStep/importMesh calls to slot ids (may be nil)
@@ -607,10 +607,16 @@ func (c *constCtx) importScope(imp *program.Import) (*scope.PkgScope, error) {
 	if s, ok := c.progScope.Dependencies[imp.Path]; ok {
 		depScope = s
 	} else {
-		if c.getImport == nil {
+		if c.prog == nil {
 			return nil, fmt.Errorf("import %q not available in constant context", imp.Path)
 		}
-		pkg, err := c.getImport(imp.Path)
+		var pkg *program.Package
+		var err error
+		if c.prog.Primary != nil && c.prog.Primary.Path == imp.Path {
+			pkg = c.prog.Primary
+		} else {
+			pkg, err = c.prog.GetImport(imp.Path)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("import %q: %w", imp.Path, err)
 		}

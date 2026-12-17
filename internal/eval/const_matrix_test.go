@@ -175,7 +175,7 @@ func TestConstMatrixLibraryFolds(t *testing.T) {
 	// multiply: composing two translations translates by the sum.
 	got, err := ConstPkg(qfc("matrix", "multiply",
 		qfc("matrix", "translation", vec(1, 0, 0)),
-		qfc("matrix", "translation", vec(0, 2, 0))), prog.Primary, prog.GetImport)
+		qfc("matrix", "translation", vec(0, 2, 0))), prog.Primary, prog)
 	if err != nil {
 		t.Fatalf("matrix.multiply of translations: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestConstMatrixLibraryFolds(t *testing.T) {
 		[]float64{9, 10, 11, 12},
 		[]float64{13, 14, 15, 16},
 	)
-	got, err = ConstPkg(qfc("matrix", "transpose4", m), prog.Primary, prog.GetImport)
+	got, err = ConstPkg(qfc("matrix", "transpose4", m), prog.Primary, prog)
 	wantT := []float64{
 		1, 5, 9, 13,
 		2, 6, 10, 14,
@@ -209,14 +209,14 @@ func TestConstMatrixLibraryFolds(t *testing.T) {
 
 	// determinant4 of an axis scaling is the product of the factors.
 	got, err = ConstPkg(qfc("matrix", "determinant4",
-		qfc("matrix", "scaling", vec(2, 3, 4))), prog.Primary, prog.GetImport)
+		qfc("matrix", "scaling", vec(2, 3, 4))), prog.Primary, prog)
 	if err != nil || !approxEqual(got, []float64{24}) {
 		t.Fatalf("matrix.determinant4: got %v, err %v", got, err)
 	}
 
 	// The affine inverse of a translation is the negated translation.
 	got, err = ConstPkg(qfc("matrix", "inverse",
-		qfc("matrix", "translation", vec(1, 2, 3))), prog.Primary, prog.GetImport)
+		qfc("matrix", "translation", vec(1, 2, 3))), prog.Primary, prog)
 	wantInv := []float64{
 		1, 0, 0, 0,
 		0, 1, 0, 0,
@@ -231,7 +231,7 @@ func TestConstMatrixLibraryFolds(t *testing.T) {
 	// multiplyPoint applies the affine matrix to a point.
 	got, err = ConstPkg(qfc("vector", "multiplyPoint",
 		qfc("matrix", "rotation", vec(0, 0, 0), vec(0, 0, 1), val(math.Pi)),
-		vec(1, 0, 0)), prog.Primary, prog.GetImport)
+		vec(1, 0, 0)), prog.Primary, prog)
 	if err != nil || !approxEqual(got, []float64{-1, 0, 0}) {
 		t.Fatalf("rotation about a line applied to a point: got %v, err %v", got, err)
 	}
@@ -243,7 +243,7 @@ func TestConstMatrixMultiplyGeneralRect(t *testing.T) {
 	prog := newTestProgram()
 	r := matOp([]float64{1, 2}, []float64{3, 4}, []float64{5, 6})
 	c := matOp([]float64{1, 0, 1}, []float64{0, 1, 1})
-	got, err := ConstPkg(qfc("matrix", "multiply", r, c), prog.Primary, prog.GetImport)
+	got, err := ConstPkg(qfc("matrix", "multiply", r, c), prog.Primary, prog)
 	if err != nil || !approxEqual(got, []float64{6, 8, 8, 10}) {
 		t.Fatalf("rectangular matrix.multiply: got %v, err %v", got, err)
 	}
