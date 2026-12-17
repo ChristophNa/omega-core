@@ -26,7 +26,6 @@
 
 use crate::tape_proto;
 use crate::{build_render_error, build_render_result, RenderResult};
-use core::ffi::c_ulong;
 use fidget::context::{BinaryOpcode, Tree, TreeOp, UnaryOpcode};
 use fidget::shape::{ShapeBulkEval, ShapeTracingEval, ShapeVars};
 use fidget::types::{Grad, Interval};
@@ -1239,9 +1238,9 @@ pub fn register_vdb_oracle(
 /// returned as C-heap bytes (free with `render_result_free`).
 ///
 /// # Safety
-/// `outputs_ptr` must point to `count` valid `c_ulong` values.
+/// `outputs_ptr` must point to `count` valid `u64` values.
 #[no_mangle]
-pub unsafe extern "C" fn serialize_tape(outputs_ptr: *const c_ulong, count: usize) -> RenderResult {
+pub unsafe extern "C" fn serialize_tape(outputs_ptr: *const u64, count: usize) -> RenderResult {
     if outputs_ptr.is_null() {
         return build_render_error(-40);
     }
@@ -1257,8 +1256,8 @@ pub unsafe extern "C" fn serialize_tape(outputs_ptr: *const c_ulong, count: usiz
 /// Unpack the flat array `serialize_tape_appearance` takes: `APPEARANCE_SLOTS`
 /// tree indices per output (colour, then material), `u64::MAX` for a colour or
 /// material the output lacks, and one displaced flag per output.
-fn appearance_from_flat(app: &[c_ulong], disp: &[u8]) -> Vec<AppearanceTrees> {
-    let absent = c_ulong::MAX;
+fn appearance_from_flat(app: &[u64], disp: &[u8]) -> Vec<AppearanceTrees> {
+    let absent = u64::MAX;
     disp.iter()
         .enumerate()
         .map(|(k, &displaced)| {
@@ -1286,9 +1285,9 @@ fn appearance_from_flat(app: &[c_ulong], disp: &[u8]) -> Vec<AppearanceTrees> {
 /// `appearance_ptr` to `slots * count`.
 #[no_mangle]
 pub unsafe extern "C" fn serialize_tape_appearance(
-    outputs_ptr: *const c_ulong,
+    outputs_ptr: *const u64,
     count: usize,
-    appearance_ptr: *const c_ulong,
+    appearance_ptr: *const u64,
     slots: usize,
     displaced_ptr: *const u8,
 ) -> RenderResult {
@@ -1954,22 +1953,22 @@ mod appearance_layout_tests {
     #[test]
     fn a_material_is_sixteen_trees_after_the_colour() {
         assert_eq!(APPEARANCE_SLOTS, 19);
-        let absent = c_ulong::MAX;
+        let absent = u64::MAX;
         let mut app = vec![absent; APPEARANCE_SLOTS * 3];
         // Output 0: a colour (100..) and a material (200..), displaced.
         for i in 0..APPEARANCE_COLOR_TREES {
-            app[i] = 100 + i as c_ulong;
+            app[i] = 100 + i as u64;
         }
         for i in 0..APPEARANCE_MATERIAL_TREES {
-            app[APPEARANCE_COLOR_TREES + i] = 200 + i as c_ulong;
+            app[APPEARANCE_COLOR_TREES + i] = 200 + i as u64;
         }
         // Output 1: neither. Output 2: a colour (300..) and a material (400..),
         // so a stride of the wrong width would read this one as output 1's.
         for i in 0..APPEARANCE_COLOR_TREES {
-            app[2 * APPEARANCE_SLOTS + i] = 300 + i as c_ulong;
+            app[2 * APPEARANCE_SLOTS + i] = 300 + i as u64;
         }
         for i in 0..APPEARANCE_MATERIAL_TREES {
-            app[2 * APPEARANCE_SLOTS + APPEARANCE_COLOR_TREES + i] = 400 + i as c_ulong;
+            app[2 * APPEARANCE_SLOTS + APPEARANCE_COLOR_TREES + i] = 400 + i as u64;
         }
         let out = appearance_from_flat(&app, &[1, 0, 0]);
 
@@ -1986,7 +1985,7 @@ mod appearance_layout_tests {
 
     #[test]
     fn a_colour_and_a_material_are_independent() {
-        let absent = c_ulong::MAX;
+        let absent = u64::MAX;
         let mut colour_only = vec![absent; APPEARANCE_SLOTS];
         colour_only[..APPEARANCE_COLOR_TREES].copy_from_slice(&[7, 8, 9]);
         let out = appearance_from_flat(&colour_only, &[0]);
@@ -1995,7 +1994,7 @@ mod appearance_layout_tests {
 
         let mut material_only = vec![absent; APPEARANCE_SLOTS];
         for i in 0..APPEARANCE_MATERIAL_TREES {
-            material_only[APPEARANCE_COLOR_TREES + i] = i as c_ulong;
+            material_only[APPEARANCE_COLOR_TREES + i] = i as u64;
         }
         let out = appearance_from_flat(&material_only, &[0]);
         assert_eq!(out[0].color, None);
@@ -2004,8 +2003,8 @@ mod appearance_layout_tests {
 
     #[test]
     fn a_caller_built_for_another_layout_is_refused() {
-        let outputs = [0 as c_ulong];
-        let app = vec![c_ulong::MAX; APPEARANCE_SLOTS];
+        let outputs = [0 as u64];
+        let app = vec![u64::MAX; APPEARANCE_SLOTS];
         let displaced = [0u8];
         // Three rows of material was the layout before the lay row: 15 slots.
         for slots in [15, APPEARANCE_SLOTS - 1, APPEARANCE_SLOTS + 1] {

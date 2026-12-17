@@ -6,7 +6,7 @@
 //! with its own slots); this file is the entry point the Go side calls and the
 //! tree builder that pushes onto TREES. Mirrors cellular_oracle.rs.
 
-use std::os::raw::{c_int, c_ulong};
+use std::os::raw::c_int;
 
 use fidget::context::Tree;
 use tape_core::spinodoid;
@@ -76,7 +76,7 @@ pub unsafe extern "C" fn register_fast_gabor_spinodoid(
 /// remaps those to the query point. Returns the TREES index, or u64::MAX when
 /// the slot holds no table.
 #[no_mangle]
-pub extern "C" fn tree_fast_gabor_spinodoid(slot: u32, comp: u32) -> c_ulong {
+pub extern "C" fn tree_fast_gabor_spinodoid(slot: u32, comp: u32) -> u64 {
     if !spinodoid::fast_gabor::has(slot) || comp >= spinodoid::component::COUNT {
         return u64::MAX;
     }
@@ -87,7 +87,7 @@ pub extern "C" fn tree_fast_gabor_spinodoid(slot: u32, comp: u32) -> c_ulong {
     let tree = Tree::mesh_oracle(spinodoid::fast_gabor::oracle_id(slot, comp)) + zero_via_axes;
     let mut trees = crate::TREES.lock().unwrap();
     trees.push(tree);
-    (trees.len() - 1) as c_ulong
+    (trees.len() - 1) as u64
 }
 
 /// Install a baked table of the reference field in `slot`. `kernels` holds `len`
@@ -157,7 +157,7 @@ pub unsafe extern "C" fn register_reference_gabor_spinodoid(
 /// tree_fast_gabor_spinodoid for a reference table: the same leaf shape over the reference field's own
 /// slots and oracle ids.
 #[no_mangle]
-pub extern "C" fn tree_reference_gabor_spinodoid(slot: u32, comp: u32) -> c_ulong {
+pub extern "C" fn tree_reference_gabor_spinodoid(slot: u32, comp: u32) -> u64 {
     if !spinodoid::reference_gabor::has(slot) || comp >= spinodoid::component::COUNT {
         return u64::MAX;
     }
@@ -166,7 +166,7 @@ pub extern "C" fn tree_reference_gabor_spinodoid(slot: u32, comp: u32) -> c_ulon
     let tree = Tree::mesh_oracle(spinodoid::reference_gabor::oracle_id(slot, comp)) + zero_via_axes;
     let mut trees = crate::TREES.lock().unwrap();
     trees.push(tree);
-    (trees.len() - 1) as c_ulong
+    (trees.len() - 1) as u64
 }
 
 /// The mesh-oracle leaf id one component of a lattice-spinodoid slot carries.

@@ -28,7 +28,6 @@
 //!    [`TriBspOracle::grad`]. Consumed by the dual-contouring grad-slice
 //!    evaluator for Hermite vertex placement.
 
-use core::ffi::c_ulong;
 use std::collections::HashMap;
 use std::os::raw::c_int;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -738,14 +737,14 @@ pub extern "C" fn has_mesh_oracle(asset_id: u32) -> c_int {
 /// the oracle's `interval(x, y, z)` method gets the degenerate `[0, 0]`
 /// intervals on every cell — silently producing an empty mesh.
 #[no_mangle]
-pub extern "C" fn tree_mesh_oracle(asset_id: u32) -> c_ulong {
+pub extern "C" fn tree_mesh_oracle(asset_id: u32) -> u64 {
     let (x, y, z) = Tree::axes();
     let zero_via_axes =
         (x.clone() - x) + (y.clone() - y) + (z.clone() - z);
     let tree = Tree::mesh_oracle(asset_id) + zero_via_axes;
     let mut trees = crate::TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     trees.push(tree);
-    (trees.len() - 1) as c_ulong
+    (trees.len() - 1) as u64
 }
 
 #[cfg(test)]

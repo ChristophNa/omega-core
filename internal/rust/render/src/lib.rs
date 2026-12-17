@@ -13,7 +13,6 @@ mod voxel_frame;
 // the browser build shares.
 pub use tape_core::tape_proto;
 
-use core::ffi::c_ulong;
 use fidget::{
     compiler::{SsaOp, SsaTape},
     context::{Node, Tree},
@@ -26,7 +25,7 @@ use fidget_mesh::{Octree, Settings as MeshSettings};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    ffi::CString,
+    ffi::{CStr, CString},
     os::raw::{c_char, c_int, c_uchar},
     sync::{LazyLock, Mutex, OnceLock},
 };
@@ -70,45 +69,52 @@ static INPUT_VALUES: LazyLock<Mutex<HashMap<usize, f64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[no_mangle]
-pub extern "C" fn new_x() -> c_ulong {
+pub extern "C" fn new_x() -> u64 {
     return 0;
 }
 
 #[no_mangle]
-pub extern "C" fn new_y() -> c_ulong {
+pub extern "C" fn new_y() -> u64 {
     return 1;
 }
 
 #[no_mangle]
-pub extern "C" fn new_z() -> c_ulong {
+pub extern "C" fn new_z() -> u64 {
     return 2;
 }
 
 #[no_mangle]
-pub extern "C" fn new_const(value: f64) -> c_ulong {
+pub extern "C" fn new_const(value: f64) -> u64 {
     let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let result = Tree::constant(value as f32);
 
     trees.push(result);
-    return (trees.len() - 1) as c_ulong;
+    return (trees.len() - 1) as u64;
 }
 
 #[no_mangle]
-pub extern "C" fn new_input(c_name: *mut c_char, value: f64) -> c_ulong {
+pub extern "C" fn new_input(c_name: *mut c_char, value: f64) -> u64 {
     let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     trees.push(Tree::from(Var::new()));
     let tree_index = trees.len() - 1;
 
     let mut input_names = INPUT_NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let name = unsafe { CString::from_raw(c_name).into_string().unwrap() };
+    // c_name is the caller's C.CString, malloc'd memory this function owns. Copy it and free it with the allocator it
+    // came from: a String built over it is freed by Rust's allocator, which is malloc on Linux and macOS but not on
+    // Windows (HeapFree on the process heap, where a malloc block is on the C runtime's own heap).
+    let name = unsafe {
+        let name = CStr::from_ptr(c_name).to_str().unwrap().to_owned();
+        libc::free(c_name as *mut libc::c_void);
+        name
+    };
     input_names.insert(tree_index, name);
 
     let mut input_values = INPUT_VALUES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     input_values.insert(tree_index, value);
 
-    return tree_index as c_ulong;
+    return tree_index as u64;
 }
 
 // ================== unary ==================
@@ -116,13 +122,13 @@ pub extern "C" fn new_input(c_name: *mut c_char, value: f64) -> c_ulong {
 macro_rules! unary_op {
     ($func_name:ident, $tree_op:ident) => {
         #[no_mangle]
-        pub extern "C" fn $func_name(tree_index: c_ulong) -> c_ulong {
+        pub extern "C" fn $func_name(tree_index: u64) -> u64 {
             let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
             let result = trees[tree_index as usize].$tree_op();
 
             trees.push(result);
-            return (trees.len() - 1) as c_ulong;
+            return (trees.len() - 1) as u64;
         }
     };
 }
@@ -152,13 +158,13 @@ unary_op!(tree_ln, ln);
 macro_rules! binary_op {
     ($func_name:ident, $tree_op:ident) => {
         #[no_mangle]
-        pub extern "C" fn $func_name(tree1_index: c_ulong, tree2_index: c_ulong) -> c_ulong {
+        pub extern "C" fn $func_name(tree1_index: u64, tree2_index: u64) -> u64 {
             let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
             let result = trees[tree1_index as usize].$tree_op(trees[tree2_index as usize].clone());
 
             trees.push(result);
-            return (trees.len() - 1) as c_ulong;
+            return (trees.len() - 1) as u64;
         }
     };
 }
@@ -179,64 +185,64 @@ binary_op!(tree_atan2, atan2);
 // the integer-constant case and uses this; non-integer or runtime
 // exponents fall back to a Go-side exp(e * ln(b)) synthesis.
 #[no_mangle]
-pub extern "C" fn tree_pow_int(tree_index: c_ulong, exp: core::ffi::c_longlong) -> c_ulong {
+pub extern "C" fn tree_pow_int(tree_index: u64, exp: core::ffi::c_longlong) -> u64 {
     let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let result = trees[tree_index as usize].pow(exp as i64);
     trees.push(result);
-    return (trees.len() - 1) as c_ulong;
+    return (trees.len() - 1) as u64;
 }
 
 // ================== simple ==================
 
 #[no_mangle]
-pub extern "C" fn tree_add(tree1_index: c_ulong, tree2_index: c_ulong) -> c_ulong {
+pub extern "C" fn tree_add(tree1_index: u64, tree2_index: u64) -> u64 {
     let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let result = trees[tree1_index as usize].clone() + trees[tree2_index as usize].clone();
 
     trees.push(result);
-    return (trees.len() - 1) as c_ulong;
+    return (trees.len() - 1) as u64;
 }
 
 #[no_mangle]
-pub extern "C" fn tree_sub(tree1_index: c_ulong, tree2_index: c_ulong) -> c_ulong {
+pub extern "C" fn tree_sub(tree1_index: u64, tree2_index: u64) -> u64 {
     let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let result = trees[tree1_index as usize].clone() - trees[tree2_index as usize].clone();
 
     trees.push(result);
-    return (trees.len() - 1) as c_ulong;
+    return (trees.len() - 1) as u64;
 }
 
 #[no_mangle]
-pub extern "C" fn tree_mul(tree1_index: c_ulong, tree2_index: c_ulong) -> c_ulong {
+pub extern "C" fn tree_mul(tree1_index: u64, tree2_index: u64) -> u64 {
     let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let result = trees[tree1_index as usize].clone() * trees[tree2_index as usize].clone();
 
     trees.push(result);
-    return (trees.len() - 1) as c_ulong;
+    return (trees.len() - 1) as u64;
 }
 
 #[no_mangle]
-pub extern "C" fn tree_div(tree1_index: c_ulong, tree2_index: c_ulong) -> c_ulong {
+pub extern "C" fn tree_div(tree1_index: u64, tree2_index: u64) -> u64 {
     let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let result = trees[tree1_index as usize].clone() / trees[tree2_index as usize].clone();
 
     trees.push(result);
-    return (trees.len() - 1) as c_ulong;
+    return (trees.len() - 1) as u64;
 }
 
 // ================== remap ==================
 
 #[no_mangle]
 pub extern "C" fn tree_remap(
-    target_index: c_ulong,
-    x_index: c_ulong,
-    y_index: c_ulong,
-    z_index: c_ulong,
-) -> c_ulong {
+    target_index: u64,
+    x_index: u64,
+    y_index: u64,
+    z_index: u64,
+) -> u64 {
     let mut trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let result = trees[target_index as usize].remap_xyz(
@@ -246,7 +252,7 @@ pub extern "C" fn tree_remap(
     );
 
     trees.push(result);
-    return (trees.len() - 1) as c_ulong;
+    return (trees.len() - 1) as u64;
 }
 
 // ================== canvas ==================
@@ -280,7 +286,7 @@ enum GradTape {
 /// Return a new canvas containing the specified tree
 /// and ready for rendering and code generation
 #[no_mangle]
-pub extern "C" fn build_canvas(tree_index: c_ulong) -> c_ulong {
+pub extern "C" fn build_canvas(tree_index: u64) -> u64 {
     let trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let tree = trees[tree_index as usize].clone();
 
@@ -289,7 +295,7 @@ pub extern "C" fn build_canvas(tree_index: c_ulong) -> c_ulong {
 
     let mut canvases = CANVASES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     canvases.push(Canvas { ctx, node, grad_tape: OnceLock::new() });
-    return (canvases.len() - 1) as c_ulong;
+    return (canvases.len() - 1) as u64;
 }
 
 // ================== render results ==================
@@ -392,7 +398,7 @@ pub(crate) fn world_to_model_from_bbox(
 /// Returns binary STL data.
 #[no_mangle]
 pub extern "C" fn canvas_mesh_stl(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     depth: c_int,
     bbox_min_x: f32,
     bbox_min_y: f32,
@@ -418,7 +424,7 @@ pub extern "C" fn canvas_mesh_stl(
 }
 
 fn canvas_mesh_stl_inner(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     depth: c_int,
     bbox_min: [f32; 3],
     bbox_max: [f32; 3],
@@ -557,7 +563,7 @@ type ProgressCallback = extern "C" fn(completed: u32, total: u32);
 /// the MDC path.
 #[no_mangle]
 pub extern "C" fn canvas_mesh_stl_marching_cubes(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     depth: c_int,
     bbox_min_x: f32,
     bbox_min_y: f32,
@@ -626,7 +632,7 @@ fn get_total_ram_bytes() -> usize {
 }
 
 fn canvas_mesh_stl_marching_cubes_inner(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     depth: c_int,
     center_x: f32,
     center_y: f32,
@@ -786,8 +792,8 @@ fn canvas_mesh_stl_marching_cubes_inner(
 /// (v, dx, dy, dz). Returns 0 on success, negative on error.
 #[no_mangle]
 pub extern "C" fn canvas_eval_grad(
-    canvas_index: c_ulong,
-    count: c_ulong,
+    canvas_index: u64,
+    count: u64,
     xs: *const f32,
     ys: *const f32,
     zs: *const f32,
@@ -802,7 +808,7 @@ pub extern "C" fn canvas_eval_grad(
 }
 
 fn canvas_eval_grad_inner(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     count: usize,
     xs: *const f32,
     ys: *const f32,
@@ -928,13 +934,13 @@ fn canvas_eval_grad_inner(
 /// such as the pixel footprint pixelSize() stands for.
 #[no_mangle]
 pub extern "C" fn canvas_eval_grad_vars(
-    canvas_index: c_ulong,
-    count: c_ulong,
+    canvas_index: u64,
+    count: u64,
     xs: *const f32,
     ys: *const f32,
     zs: *const f32,
-    nvars: c_ulong,
-    var_trees: *const c_ulong,
+    nvars: u64,
+    var_trees: *const u64,
     var_values: *const f32,
     out: *mut f32,
 ) -> c_int {
@@ -958,13 +964,13 @@ pub extern "C" fn canvas_eval_grad_vars(
 
 #[allow(clippy::too_many_arguments)]
 fn canvas_eval_grad_vars_inner(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     count: usize,
     xs: *const f32,
     ys: *const f32,
     zs: *const f32,
     nvars: usize,
-    var_trees: *const c_ulong,
+    var_trees: *const u64,
     var_values: *const f32,
     out: *mut f32,
 ) -> c_int {
@@ -1068,8 +1074,8 @@ fn canvas_eval_grad_vars_inner(
 /// negative on error.
 #[no_mangle]
 pub extern "C" fn canvas_eval_interval(
-    canvas_index: c_ulong,
-    count: c_ulong,
+    canvas_index: u64,
+    count: u64,
     boxes: *const f32,
     out: *mut f32,
 ) -> c_int {
@@ -1082,7 +1088,7 @@ pub extern "C" fn canvas_eval_interval(
 }
 
 fn canvas_eval_interval_inner(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     count: usize,
     boxes: *const f32,
     out: *mut f32,
@@ -1153,11 +1159,11 @@ fn canvas_eval_interval_inner(
 // parameter range, not just a spatial region.
 #[no_mangle]
 pub extern "C" fn canvas_eval_interval_vars(
-    canvas_index: c_ulong,
-    count: c_ulong,
+    canvas_index: u64,
+    count: u64,
     boxes: *const f32,
-    nvars: c_ulong,
-    var_trees: *const c_ulong,
+    nvars: u64,
+    var_trees: *const u64,
     var_bounds: *const f32,
     out: *mut f32,
 ) -> c_int {
@@ -1178,11 +1184,11 @@ pub extern "C" fn canvas_eval_interval_vars(
 }
 
 fn canvas_eval_interval_vars_inner(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     count: usize,
     boxes: *const f32,
     nvars: usize,
-    var_trees: *const c_ulong,
+    var_trees: *const u64,
     var_bounds: *const f32,
     out: *mut f32,
 ) -> c_int {
@@ -1279,7 +1285,7 @@ pub struct GlslCompilationResult {
 
 /// Generate GLSL for the specified canvas
 #[no_mangle]
-pub extern "C" fn canvas_codegen_glsl(canvas_index: c_ulong) -> *mut c_char {
+pub extern "C" fn canvas_codegen_glsl(canvas_index: u64) -> *mut c_char {
     let canvases = CANVASES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let canvas = &canvases[canvas_index as usize];
 

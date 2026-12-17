@@ -31,8 +31,11 @@ fn main() {
         );
     }
 
-    let zlib_install = build_zlib(&vendor);
-    let blosc_install = build_blosc(&vendor, &zlib_install);
+    // The Windows wheel is built with MinGW-w64 (the GNU target): cgo links only GNU-ABI archives.
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+
+    let zlib_install = build_zlib(&vendor, windows);
+    let blosc_install = build_blosc(&vendor, &zlib_install, windows);
     let tbb_install = build_tbb(&vendor);
     let imath_install = build_imath(&vendor);
     let openvdb_install = build_openvdb(
@@ -41,21 +44,29 @@ fn main() {
         &blosc_install,
         &tbb_install,
         &imath_install,
+        windows,
     );
 
-    cxx_build::bridge("src/openvdb_ffi.rs")
-        .file("src/cpp/openvdb_glue.cpp")
+    let mut glue = cxx_build::bridge("src/openvdb_ffi.rs");
+    glue.file("src/cpp/openvdb_glue.cpp")
         .include("src/cpp")
         .include(openvdb_install.join("include"))
         .include(imath_install.join("include").join("Imath"))
         .include(imath_install.join("include"))
         .include(tbb_install.join("include"))
-        .std("c++17")
-        .compile("openvdb_glue");
+        .std("c++17");
+    if windows {
+        // What openvdb_static defines for its dependents; the glue includes OpenVDB's headers without that target.
+        glue.define("OPENVDB_STATICLIB", None)
+            .define("_USE_MATH_DEFINES", None)
+            .flag("-Wa,-mbig-obj");
+    }
+    glue.compile("openvdb_glue");
 
     emit_static_link(&openvdb_install, &["openvdb"]);
     emit_static_link(&imath_install, &["Imath-3_2"]);
-    emit_static_link(&tbb_install, &["tbb"]);
+    // oneTBB's CMake names its Windows library tbb12 (tbb<binary version>), static or not.
+    emit_static_link(&tbb_install, &[if windows { "tbb12" } else { "tbb" }]);
     emit_static_link(&blosc_install, &["blosc"]);
     emit_static_link(&zlib_install, &["z"]);
     let cpp = if cfg!(target_os = "macos") { "c++" } else { "stdc++" };
@@ -69,13 +80,24 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 }
 
-fn build_zlib(vendor: &Path) -> PathBuf {
-    let install = cmake::Config::new(vendor.join("zlib"))
+fn build_zlib(vendor: &Path, windows: bool) -> PathBuf {
+    let mut config = cmake::Config::new(vendor.join("zlib"));
+    config
         .define("BUILD_SHARED_LIBS", "OFF")
         .define("ZLIB_BUILD_EXAMPLES", "OFF")
         .define("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
-        .define("CMAKE_BUILD_TYPE", "Release")
-        .build();
+        .define("CMAKE_BUILD_TYPE", "Release");
+    if windows {
+        // The shared library is not wanted at all: its import library would win a -lz over the static one.
+        config.define("ZLIB_BUILD_SHARED", "OFF");
+    }
+    let install = config.build();
+    if windows {
+        // zlib's CMake names the static library libzs.a on Windows (libz.a elsewhere): the name the other
+        // libraries' find modules and the link below look for.
+        let lib_dir = install.join("lib");
+        std::fs::copy(lib_dir.join("libzs.a"), lib_dir.join("libz.a")).expect("zlib's static library libzs.a");
+    }
     // zlib's CMakeLists builds both static and shared targets even with
     // BUILD_SHARED_LIBS=OFF (it sets up `zlib` and `zlibstatic` targets
     // unconditionally). Delete the dylibs so the macOS linker can't
@@ -100,6 +122,7 @@ fn build_openvdb(
     blosc_install: &Path,
     tbb_install: &Path,
     imath_install: &Path,
+    windows: bool,
 ) -> PathBuf {
     let prefix_path = format!(
         "{};{};{};{}",
@@ -108,7 +131,8 @@ fn build_openvdb(
         tbb_install.display(),
         imath_install.display()
     );
-    cmake::Config::new(vendor.join("openvdb"))
+    let mut config = cmake::Config::new(vendor.join("openvdb"));
+    config
         .define("OPENVDB_CORE_STATIC", "ON")
         .define("OPENVDB_CORE_SHARED", "OFF")
         .define("USE_BLOSC", "ON")
@@ -132,8 +156,12 @@ fn build_openvdb(
         .define("OPENVDB_TOPLEVEL_DEPS_ONLY", "OFF")
         .define("CMAKE_PREFIX_PATH", &prefix_path)
         .define("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
-        .define("CMAKE_BUILD_TYPE", "Release")
-        .build()
+        .define("CMAKE_BUILD_TYPE", "Release");
+    if windows {
+        // OpenVDB's template-heavy objects have more sections than a COFF object holds without this.
+        config.cxxflag("-Wa,-mbig-obj");
+    }
+    config.build()
 }
 
 fn build_imath(vendor: &Path) -> PathBuf {
@@ -157,8 +185,9 @@ fn build_tbb(vendor: &Path) -> PathBuf {
         .build()
 }
 
-fn build_blosc(vendor: &Path, zlib_install: &Path) -> PathBuf {
-    cmake::Config::new(vendor.join("blosc"))
+fn build_blosc(vendor: &Path, zlib_install: &Path, windows: bool) -> PathBuf {
+    let mut config = cmake::Config::new(vendor.join("blosc"));
+    config
         .define("BUILD_SHARED", "OFF")
         .define("BUILD_STATIC", "ON")
         .define("BUILD_TESTS", "OFF")
@@ -170,8 +199,23 @@ fn build_blosc(vendor: &Path, zlib_install: &Path) -> PathBuf {
         .define("DEACTIVATE_SNAPPY", "ON")
         .define("CMAKE_PREFIX_PATH", zlib_install)
         .define("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
-        .define("CMAKE_BUILD_TYPE", "Release")
-        .build()
+        .define("CMAKE_BUILD_TYPE", "Release");
+    if windows {
+        // blosc.c includes its own pthread emulation (win32/pthread.c) on every Windows build, MinGW's included, and
+        // exports it as pthread_create, pthread_cond_*: the names libwinpthread, which libstdc++ pulls in, defines too.
+        // blosc renames pthread_once the same way, "to avoid symbol conflicts".
+        for name in [
+            "pthread_create",
+            "pthread_cond_init",
+            "pthread_cond_destroy",
+            "pthread_cond_wait",
+            "pthread_cond_signal",
+            "pthread_cond_broadcast",
+        ] {
+            config.cflag(format!("-D{name}=blosc_{name}"));
+        }
+    }
+    config.build()
 }
 
 fn emit_static_link(install_prefix: &Path, libs: &[&str]) {

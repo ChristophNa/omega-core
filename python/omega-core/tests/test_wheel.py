@@ -41,7 +41,7 @@ def test_the_gsl_command_runs_the_bundled_program() -> None:
 
 def test_the_licences_of_what_it_links_are_shipped() -> None:
     licences = Path(omega_core.__file__).parent / "licenses"
-    third_party = (licences / "THIRD_PARTY_LICENSES.txt").read_text()
+    third_party = (licences / "THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
     for component in ("Go standard library", "Rust standard library", "fidget-core", "openvdb", "tbb",
                       "imath", "blosc", "zlib"):
         assert component in third_party, component
@@ -53,9 +53,46 @@ def test_another_name_is_refused() -> None:
         omega_core.executable("serve")
 
 
+# The DLLs a Windows program may import and every Windows has (tool/build-wheel.sh checks the same list).
+WINDOWS_DLLS = {"kernel32.dll", "ntdll.dll", "msvcrt.dll", "ucrtbase.dll", "ws2_32.dll", "bcrypt.dll", "bcryptprimitives.dll", "userenv.dll",
+                "advapi32.dll", "shell32.dll", "ole32.dll", "oleaut32.dll", "user32.dll", "gdi32.dll", "crypt32.dll",
+                "secur32.dll", "iphlpapi.dll", "shlwapi.dll", "dbghelp.dll", "winmm.dll"}
+
+
+def pe_imports(path: Path) -> list[str]:
+    """The names of the DLLs a Windows program imports, read from its PE import table."""
+    data = path.read_bytes()
+    (header,) = struct.unpack_from("<I", data, 0x3C)
+    assert data[header:header + 4] == b"PE\0\0", "a PE file"
+    (sections,) = struct.unpack_from("<H", data, header + 6)
+    (optional_size,) = struct.unpack_from("<H", data, header + 20)
+    optional = header + 24
+    (magic,) = struct.unpack_from("<H", data, optional)
+    directories = optional + (112 if magic == 0x20B else 96)  # PE32+ or PE32
+    (imports,) = struct.unpack_from("<I", data, directories + 8)  # data directory 1: the import table's RVA
+    table = [struct.unpack_from("<8sIIII", data, optional + optional_size + 40 * i)[1:] for i in range(sections)]
+
+    def offset(rva: int) -> int:
+        for size, address, raw_size, raw in table:
+            if address <= rva < address + max(size, raw_size):
+                return rva - address + raw
+        raise AssertionError(f"RVA {rva:#x} is in no section")
+
+    names, at = [], offset(imports)
+    while any(data[at:at + 20]):  # the table ends with an all-zero descriptor
+        (name,) = struct.unpack_from("<I", data, at + 12)
+        start = offset(name)
+        names.append(data[start:data.index(b"\0", start)].decode("ascii"))
+        at += 20
+    return names
+
+
 def test_compile_loads_only_the_system_libraries() -> None:
     compile_ = str(omega_core.executable("compile"))
-    if sys.platform == "darwin":
+    if sys.platform == "win32":
+        foreign = [dll for dll in pe_imports(Path(compile_))
+                   if dll.lower() not in WINDOWS_DLLS and not dll.lower().startswith("api-ms-win-")]
+    elif sys.platform == "darwin":
         libraries = run("otool", "-L", compile_).splitlines()[1:]
         foreign = [line.strip() for line in libraries if not line.strip().startswith(("/usr/lib/", "/System/"))]
     elif shutil.which("ldd"):

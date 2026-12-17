@@ -14,7 +14,7 @@
 // the browser build shares; this file is the C ABI the Go side calls, and the
 // tree builder that pushes onto TREES.
 
-use std::os::raw::{c_int, c_ulong};
+use std::os::raw::c_int;
 
 use fidget::context::Tree;
 use tape_core::noise;
@@ -74,7 +74,7 @@ pub unsafe extern "C" fn noise_hash3_octaves(x: f32, y: f32, z: f32, octaves: u3
 /// the active tile (host bake if registered, else the library-baked tile).
 /// Returns the TREES index, or u64::MAX if the channel is out of range.
 #[no_mangle]
-pub extern "C" fn tree_noise_channel(channel: u32, octaves: u32) -> c_ulong {
+pub extern "C" fn tree_noise_channel(channel: u32, octaves: u32) -> u64 {
     if noise::register_channel(channel, octaves).is_err() {
         return u64::MAX;
     }
@@ -86,5 +86,5 @@ pub extern "C" fn tree_noise_channel(channel: u32, octaves: u32) -> c_ulong {
     let tree = Tree::mesh_oracle(id) + zero_via_axes;
     let mut trees = crate::TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     trees.push(tree);
-    (trees.len() - 1) as c_ulong
+    (trees.len() - 1) as u64
 }

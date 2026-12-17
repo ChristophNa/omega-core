@@ -38,7 +38,7 @@ CHOICES = ("Apache-2.0", "MIT", "MPL-2.0")  # in order of preference, for a crat
 
 
 def run(*args: str) -> str:
-    done = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     if done.returncode != 0:
         raise SystemExit(f"third_party_licenses: {' '.join(args)} failed (exit {done.returncode}):\n{done.stderr}")
     return done.stdout
@@ -83,13 +83,13 @@ class Texts:
         for digest, (title, text, covers) in self.texts.items():
             lines += ["", "=" * 100, f"#{number[digest]}  {title}", f"for: {', '.join(covers)}", "=" * 100, "", text]
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("\n".join(lines))
+        out.write_text("\n".join(lines), encoding="utf-8")
 
 
 def standard_texts() -> dict[str, str]:
     """The Rust toolchain's SPDX licence texts (share/doc/rust/licenses), by SPDX id."""
     folder = Path(run("rustc", "--print", "sysroot").strip()) / "share/doc/rust/licenses"
-    return {p.stem: p.read_text(errors="replace") for p in folder.glob("*.txt")} if folder.is_dir() else {}
+    return {p.stem: p.read_text(encoding="utf-8", errors="replace") for p in folder.glob("*.txt")} if folder.is_dir() else {}
 
 
 def chosen(expression: str | None, authors: list[str], name: str, standard: dict[str, str],
@@ -116,7 +116,7 @@ def go(texts: Texts) -> None:
     goroot = Path(run("go", "env", "GOROOT").strip())
     version = run("go", "env", "GOVERSION").strip()
     texts.add("Go", f"Go standard library {version}", "BSD-3-Clause",
-              [(f"Go {version}: {p.name}", p.read_text()) for p in licence_files(goroot) if p.name != "README.md"])
+              [(f"Go {version}: {p.name}", p.read_text(encoding="utf-8")) for p in licence_files(goroot) if p.name != "README.md"])
     modules = {}
     for line in run("go", "list", "-deps", "-f", "{{with .Module}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}",
                     *PROGRAMS).splitlines():
@@ -127,7 +127,7 @@ def go(texts: Texts) -> None:
         files = licence_files(folder)
         if not files:
             raise SystemExit(f"third_party_licenses: Go module {path} {version} has no licence file in {folder}")
-        texts.add("Go modules", f"{path} {version}", "see texts", [(f"{path}: {p.name}", p.read_text()) for p in files])
+        texts.add("Go modules", f"{path} {version}", "see texts", [(f"{path}: {p.name}", p.read_text(encoding="utf-8")) for p in files])
 
 
 def rust(texts: Texts) -> None:
@@ -139,7 +139,7 @@ def rust(texts: Texts) -> None:
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     members = set(meta["workspace_members"])
     vendor = ROOT / "third_party/fidget"
-    mpl = (vendor / "LICENSE").read_text()
+    mpl = (vendor / "LICENSE").read_text(encoding="utf-8")
     standard = standard_texts()
     root = next(i for i, p in packages.items() if p["name"] == "render" and i in members)
     linked, todo = set(), [root]
@@ -164,7 +164,7 @@ def rust(texts: Texts) -> None:
         licence = package["license"] or "see texts"
         files = licence_files(folder)
         if files:
-            found = [(f"{name}: {p.relative_to(folder)}", p.read_text(errors="replace")) for p in files]
+            found = [(f"{name}: {p.relative_to(folder)}", p.read_text(encoding="utf-8", errors="replace")) for p in files]
         elif vendor in folder.parents:
             found = [("MPL-2.0 (standard text)", mpl)]
         else:
@@ -175,7 +175,7 @@ def rust(texts: Texts) -> None:
             fonts = sorted((folder / "fonts").glob("*.txt"))
             if not fonts:
                 raise SystemExit("third_party_licenses: epaint's font licences (fonts/*.txt) are missing")
-            found += [(f"{name}: {p.relative_to(folder)}", p.read_text(errors="replace")) for p in fonts]
+            found += [(f"{name}: {p.relative_to(folder)}", p.read_text(encoding="utf-8", errors="replace")) for p in fonts]
         texts.add("Rust crates", name, licence, found)
 
 
@@ -187,7 +187,7 @@ def native(texts: Texts) -> None:
         if not files:
             raise SystemExit(f"third_party_licenses: no licence file in {folder}: are the submodules checked out?")
         texts.add("C and C++ libraries in render", f"{name} {revision}", "see texts",
-                  [(f"{name}: {p.relative_to(folder)}", p.read_text(errors="replace")) for p in files])
+                  [(f"{name}: {p.relative_to(folder)}", p.read_text(encoding="utf-8", errors="replace")) for p in files])
 
 
 def main() -> None:

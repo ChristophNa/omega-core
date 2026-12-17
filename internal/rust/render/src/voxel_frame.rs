@@ -5,7 +5,6 @@
 //! merges the returns, keeping the nearest hit, between them.
 
 use crate::{CANVASES, INPUT_VALUES, TREES};
-use core::ffi::c_ulong;
 use fidget::{
     eval::Function,
     raster::{
@@ -36,13 +35,13 @@ use std::os::raw::c_int;
 /// input is unbound, -63 a panic.
 #[no_mangle]
 pub extern "C" fn canvas_render_voxels(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     width: u32,
     height: u32,
     depth: u32,
     mat: *const f32,
-    nvars: c_ulong,
-    var_trees: *const c_ulong,
+    nvars: u64,
+    var_trees: *const u64,
     var_values: *const f32,
     out_depth: *mut u32,
     out_normal: *mut f32,
@@ -71,12 +70,12 @@ pub extern "C" fn canvas_render_voxels(
 
 #[allow(clippy::too_many_arguments)]
 fn render_voxels(
-    canvas_index: c_ulong,
+    canvas_index: u64,
     width: u32,
     height: u32,
     depth: u32,
     mat: &[f32],
-    var_trees: &[c_ulong],
+    var_trees: &[u64],
     var_values: &[f32],
     out_depth: &mut [u32],
     out_normal: &mut [f32],

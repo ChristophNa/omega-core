@@ -5,7 +5,6 @@
 //! build shares; this file is the entry point the Go side calls and the tree
 //! builder that pushes onto TREES. Mirrors noise_tile_oracle.rs.
 
-use std::os::raw::c_ulong;
 
 use fidget::context::Tree;
 use tape_core::cellular;
@@ -15,7 +14,7 @@ use tape_core::cellular;
 /// over `octaves` tile lookups per feature-point hash. Returns the TREES index,
 /// or u64::MAX on a bad argument.
 #[no_mangle]
-pub extern "C" fn tree_cellular(comp: u32, octaves: u32) -> c_ulong {
+pub extern "C" fn tree_cellular(comp: u32, octaves: u32) -> u64 {
     if cellular::register(comp, octaves).is_err() {
         return u64::MAX;
     }
@@ -29,5 +28,5 @@ pub extern "C" fn tree_cellular(comp: u32, octaves: u32) -> c_ulong {
     let tree = Tree::mesh_oracle(cellular::oracle_id(comp, octaves)) + zero_via_axes;
     let mut trees = crate::TREES.lock().unwrap();
     trees.push(tree);
-    (trees.len() - 1) as c_ulong
+    (trees.len() - 1) as u64
 }

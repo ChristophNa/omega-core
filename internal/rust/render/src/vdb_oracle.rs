@@ -13,7 +13,6 @@
 //! GSL program calling both `bvhSdf(0)` and `vdbSdf(0)` registers two
 //! distinct oracles without conflict.
 
-use core::ffi::c_ulong;
 use std::collections::HashMap;
 use std::os::raw::c_int;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -585,13 +584,13 @@ pub unsafe extern "C" fn bake_and_extract_vdb_with_progress(
 /// intervals to nonexistent slots and produces empty meshes silently. See
 /// the matching note in `mesh_oracle.rs:677-684`.
 #[no_mangle]
-pub extern "C" fn tree_vdb_oracle(asset_id: u32) -> c_ulong {
+pub extern "C" fn tree_vdb_oracle(asset_id: u32) -> u64 {
     let (x, y, z) = Tree::axes();
     let zero_via_axes = (x.clone() - x) + (y.clone() - y) + (z.clone() - z);
     let tree = Tree::mesh_oracle(asset_id | VDB_ASSET_BIT) + zero_via_axes;
     let mut trees = crate::TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     trees.push(tree);
-    (trees.len() - 1) as c_ulong
+    (trees.len() - 1) as u64
 }
 
 #[cfg(test)]
