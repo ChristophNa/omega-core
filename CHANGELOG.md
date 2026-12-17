@@ -56,6 +56,10 @@ from `1.0.0` onward).
 
 ### Changed
 
+- **Removed global `stdPackage` fallback from `(*program.Program).GetImport` (`S7`)**:
+  `(*program.Program).GetImport` in `program/get_import.go` now resolves imports strictly from
+  `prog.Dependencies` without falling back to embedded stdlib packages, enforcing self-contained
+  `Program` values across compiler passes and unit tests.
 - **Stored `@material`, `@finish`, and `@surface` directly on `program.Function` and `program.Assignment`**:
   added `program.SurfaceKind` (`SURFACE_MATERIAL`, `SURFACE_FINISH`, `SURFACE_PRESET`) and
   `program.Surface` (`start`, `end`, `kind`) on `Function.surface` and `Assignment.surface`,

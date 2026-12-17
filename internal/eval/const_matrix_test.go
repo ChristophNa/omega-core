@@ -153,11 +153,16 @@ func TestConstMulMatrixOperator(t *testing.T) {
 }
 
 func newTestProgram() *program.Program {
+	mat := program.GetStdPackage("matrix")
+	mat.Path = "matrix"
+	vec := program.GetStdPackage("vector")
+	vec.Path = "vector"
 	return &program.Program{
 		Primary: pkg([]*program.Import{
 			{Path: "matrix", Prefix: "matrix"},
 			{Path: "vector", Prefix: "vector"},
 		}, nil, nil),
+		Dependencies: []*program.Package{mat, vec},
 	}
 }
 
