@@ -11,10 +11,11 @@ package fidget
 // else it needs is the system's: rustc --print native-static-libs. The C++
 // runtime is the system's (libc++ on macOS, libstdc++ on Linux, where the
 // manylinux image's toolchain keeps compile within manylinux_2_28's symbol
-// versions, which tool/build-wheel.sh checks); libgcc is linked in. On Windows the programs are built with
-// MinGW-w64 and Rust's GNU target, and -static links libstdc++, libgcc and winpthreads in, so compile.exe
-// imports only Windows' own DLLs (tool/build-wheel.sh checks that too); the rest are the import libraries
-// of what rustc --print native-static-libs names.
+// versions, which tool/build-wheel.sh checks); libgcc is linked in. On musl Linux (the musllinux images)
+// tool/build-wheel.sh has -lstdc++ find libstdc++.a, so compile loads only musl's libc. On Windows the
+// programs are built with MinGW-w64 and Rust's GNU target, and -static links libstdc++, libgcc and
+// winpthreads in, so compile.exe imports only Windows' own DLLs (tool/build-wheel.sh checks that too); the
+// rest are the import libraries of what rustc --print native-static-libs names.
 #cgo LDFLAGS: ${SRCDIR}/../../target/static/release/librender.a
 #cgo darwin LDFLAGS: -lc++ -liconv
 #cgo linux LDFLAGS: -static-libgcc -lstdc++ -ldl -lpthread -lm
