@@ -10,6 +10,8 @@ name: Wheel Platform (Reusable)
 #   empty so the wheel is installed and tested in an isolated venv with a scrubbed PATH on the same
 #   runner, avoiding a second macOS VM allocation (and halving exposure to macOS arm64 runner
 #   capacity timeouts).
+# - Windows (x86_64) builds with MinGW-w64 and Rust's GNU target, since cgo links only GNU-ABI archives, in Git
+#   Bash, and runs separate test jobs on a plain Windows runner (inputs.test_matrix).
 
 on:
   workflow_call:
@@ -56,12 +58,23 @@ jobs:
     timeout-minutes: 90
     env:
       OMEGA_CORE_TAG: ${{ inputs.tag }}
+    defaults:
+      run:
+        # Git Bash on Windows, where the default is PowerShell; elsewhere the runner's own default.
+        shell: ${{ startsWith(inputs.runner, 'windows') && 'bash' || 'bash -e {0}' }}
     steps:
       - name: Linux image tools on PATH (Python, cargo)
         if: ${{ inputs.container != '' }}
         run: |
           echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # The runner's git converts line endings to CRLF, which bash scripts and the viewer's files must not have, and
+      # the C++ libraries' paths run long.
+      - name: Windows git settings
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
       - uses: actions/checkout@v7
         with:
           submodules: recursive
@@ -72,6 +85,34 @@ jobs:
         if: ${{ inputs.container == '' }}
         with:
           python-version: "3.12"
+      # cgo links only GNU-ABI archives, so Windows builds everything with MinGW-w64: its compilers and CMake and
+      # Ninja first on PATH, and Rust's x86_64-pc-windows-gnu as the default toolchain.
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        id: msys2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-lld
+      - name: Windows toolchain (MinGW-w64, Rust GNU host, python3)
+        if: runner.os == 'Windows'
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          echo "${MSYS2_LOCATION}\\mingw64\\bin" >> "$GITHUB_PATH"  # a Windows path, as the runner reads it
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+          { echo "CMAKE_GENERATOR=Ninja"; echo "CC=gcc"; echo "CXX=g++"; } >> "$GITHUB_ENV"
+          # tool/build-wheel.sh and the steps below call python3; it must be setup-python's.
+          python="$(command -v python)"
+          python="${python%.exe}.exe"
+          test -e "${python%python.exe}python3.exe" || cp "$python" "${python%python.exe}python3.exe"
+          python3 --version
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -107,11 +148,13 @@ jobs:
             "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-${PROTOC_ASSET}.zip"
           python3 -c 'import hashlib, sys; d = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(); sys.exit(None if d == sys.argv[2] else f"protoc sha256 {d}, pinned {sys.argv[2]}")' "$RUNNER_TEMP/protoc.zip" "$PROTOC_SHA256"
           python3 -m zipfile -e "$RUNNER_TEMP/protoc.zip" "$RUNNER_TEMP/protoc"
-          chmod +x "$RUNNER_TEMP/protoc/bin/protoc"
+          chmod +x "$RUNNER_TEMP"/protoc/bin/protoc*
       - name: Configure protoc
         run: |
-          echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
-          "$RUNNER_TEMP/protoc/bin/protoc" --version
+          protoc="$RUNNER_TEMP/protoc/bin/protoc"
+          if [ "$RUNNER_OS" = Windows ]; then protoc="$protoc.exe"; fi
+          echo "PROTOC=$protoc" >> "$GITHUB_ENV"
+          "$protoc" --version
       - name: The submodules' revisions (the cache key)
         id: submodules
         run: echo "hash=$(git ls-tree -r HEAD | awk '$2 == "commit"' | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

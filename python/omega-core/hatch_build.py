@@ -15,7 +15,8 @@ stay out of the wheel; without git, every file but dotfiles is.
 
 The tag is ``OMEGA_CORE_TAG`` when set (CI sets ``manylinux_2_28_<arch>`` for programs built in that image), else this
 machine's: ``macosx_11_0_<arch>`` on macOS (the build script sets that deployment target), ``linux_<arch>`` on Linux,
-which PyPI refuses, so a Linux wheel for PyPI is always one CI built and named.
+which PyPI refuses, so a Linux wheel for PyPI is always one CI built and named, and ``win_<arch>`` on Windows, whose
+programs are ``gsl.exe``, ``compile.exe`` and ``fix.exe``.
 """
 
 from __future__ import annotations
@@ -49,6 +50,8 @@ def host_tag() -> str:
         return f"macosx_11_0_{'arm64' if arch in ('arm64', 'aarch64') else 'x86_64'}"
     if sys.platform.startswith("linux"):
         return f"linux_{'aarch64' if arch in ('arm64', 'aarch64') else arch}"
+    if sys.platform == "win32":
+        return "win_arm64" if arch in ("arm64", "aarch64") else "win_amd64"
     raise RuntimeError(f"omega-core has no build for {sys.platform} yet")
 
 
@@ -94,14 +97,15 @@ def stage(source: Path, into: Path, version: str, tag: str) -> None:
     """The programs from ``source`` and a manifest, laid out under ``into`` as the wheel ships them."""
     shutil.rmtree(into, ignore_errors=True)
     into.mkdir(parents=True)
+    suffix = ".exe" if tag.startswith("win") else ""
     for name in PROGRAMS:
-        built = source / name
+        built = source / (name + suffix)
         if not built.is_file():
-            raise RuntimeError(f"no {name} in {source}: run tool/build-wheel.sh first (or set OMEGA_CORE_BIN)")
+            raise RuntimeError(f"no {name + suffix} in {source}: run tool/build-wheel.sh first (or set OMEGA_CORE_BIN)")
         said = subprocess.run([str(built), "--version"], capture_output=True, text=True).stdout.strip()
         if said != f"{name} {version}":
             raise RuntimeError(f"{built} --version says {said!r}, not '{name} {version}': rebuild it from this checkout")
-        target = into / name
+        target = into / (name + suffix)
         shutil.copyfile(built, target)
         target.chmod(target.stat().st_mode | stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
     (into / "manifest.json").write_text(json.dumps(

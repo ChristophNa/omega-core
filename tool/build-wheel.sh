@@ -9,7 +9,12 @@ set -euo pipefail
 #   (tool/third_party_licenses.py); then package them (python/omega-core) into dist/.
 #   --programs-only stops before packaging.
 #
-#   env: OMEGA_CORE_TAG    the wheel's platform tag (CI: manylinux_2_28_<arch>); default this machine's
+#   Windows: run from Git Bash with MinGW-w64 (gcc, g++, cmake, ninja, binutils) first on PATH, Rust's
+#   x86_64-pc-windows-gnu as the default toolchain (cgo links only GNU-ABI archives), CMAKE_GENERATOR=Ninja,
+#   and Python named python3. compile.exe links libstdc++, libgcc and winpthreads in; the check below is that
+#   it imports only Windows' own DLLs.
+#
+#   env: OMEGA_CORE_TAG    the wheel's platform tag (CI: manylinux_2_28_<arch>, win_amd64); default this machine's
 #        OMEGA_CORE_GLIBC  the newest glibc symbol version compile may need (default 2.28), Linux only;
 #                         libstdc++'s are capped as manylinux_2_28 caps them (GLIBCXX 3.4.25, CXXABI 1.3.11)
 #
@@ -17,8 +22,10 @@ set -euo pipefail
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# pwd -W (Git Bash) is the Windows spelling of the path, D:/a/..., which the native tools below read; elsewhere pwd.
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && { pwd -W 2>/dev/null || pwd; })"
 OUT="${ROOT_DIR}/target/static/bin"
+EXE=""
 PROGRAMS_ONLY=false
 [ "${1:-}" = "--programs-only" ] && PROGRAMS_ONLY=true
 
@@ -33,6 +40,7 @@ done
 case "$(uname -s)" in
   Darwin) export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
   Linux) ;;
+  MINGW*|MSYS*) EXE=".exe" ;;
   *) fail "no wheel build for $(uname -s) yet" ;;
 esac
 
@@ -49,10 +57,10 @@ mkdir -p "${OUT}"
 echo "==> compile (omega_static), gsl and fix"
 # netgo: Go's own name resolver, not the C library's, which on Linux would load libresolv; compile serves
 # `gsl viewer` on a local address and never needs DNS.
-go build -tags "omega_static netgo" -trimpath -ldflags "-s -w" -o "${OUT}/compile" ./cmd/compile
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "${OUT}/gsl" ./cmd/gsl
+go build -tags "omega_static netgo" -trimpath -ldflags "-s -w" -o "${OUT}/compile${EXE}" ./cmd/compile
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "${OUT}/gsl${EXE}" ./cmd/gsl
 # fix is what `gsl fix` runs; gsl finds it beside itself.
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "${OUT}/fix" ./cmd/fix
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "${OUT}/fix${EXE}" ./cmd/fix
 
 echo "==> what compile loads"
 case "$(uname -s)" in
@@ -78,10 +86,16 @@ case "$(uname -s)" in
         fail "compile needs $1 ${newest}, newer than $2"
     done
     ;;
+  MINGW*|MSYS*)
+    objdump -p "${OUT}/compile.exe" | grep "DLL Name"
+    foreign="$(objdump -p "${OUT}/compile.exe" | awk '/DLL Name:/{print $NF}' |
+      grep -viE '^(kernel32|ntdll|msvcrt|ucrtbase|ws2_32|bcrypt|bcryptprimitives|userenv|advapi32|shell32|ole32|oleaut32|user32|gdi32|crypt32|secur32|iphlpapi|shlwapi|dbghelp|winmm|api-ms-win-[a-z0-9-]+)\.dll$' || true)"
+    [ -z "${foreign}" ] || fail "compile.exe loads libraries a Windows machine does not have: ${foreign}"
+    ;;
 esac
-"${OUT}/gsl" --version
-"${OUT}/compile" --version
-"${OUT}/fix" --version
+"${OUT}/gsl${EXE}" --version
+"${OUT}/compile${EXE}" --version
+"${OUT}/fix${EXE}" --version
 
 echo "==> the licences of everything they link"
 python3 "${SCRIPT_DIR}/third_party_licenses.py" "${OUT}/THIRD_PARTY_LICENSES.txt"

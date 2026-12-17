@@ -47,6 +47,12 @@ from `1.0.0` onward).
   `gsl fix` (and `python -m omega_core fix`) runs instead of reporting a missing tool binary;
   `omega_core.executable("fix")` is its path. `fix` takes `-version` / `--version`, printing `fix <version>`
   like the other programs.
+- **A Windows (x86_64) wheel**: `pip install omega-core` on Windows installs `gsl.exe`, `compile.exe` and
+  `fix.exe` (wheel tag `win_amd64`). They are built with MinGW-w64 and Rust's GNU target, with libstdc++,
+  libgcc and winpthreads linked in, so `compile.exe` imports only Windows' own DLLs, which the build and the
+  wheel's tests check. `tool/build-wheel.sh` builds it from Git Bash;
+  `.github/workflows/wheel-windows-x86_64.yml` builds and tests it on pull requests and main, through the shared
+  `_wheel-platform.yml`, and `wheels.yml` publishes it with the other platforms.
 
 ### Changed
 
