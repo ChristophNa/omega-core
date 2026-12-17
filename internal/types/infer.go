@@ -75,17 +75,15 @@ func inferOperandType(op *program.Operand, env *TypeEnv, file *program.PackageFi
 			fi := pa.fileImports[file]
 			importedEnv, exists := fi.named[ref.Prefix]
 			if !exists {
-				importPath := ref.Prefix
-				if path, ok := gsllibs.PathForPrefix(ref.Prefix); ok {
-					importPath = path
-				}
-				importedPkg, err := pa.prog.GetImport(importPath)
-				if err == nil && importedPkg != nil {
-					importedEnv, err = analyzePackage(importedPkg, importPath, pa.prog, pa.pkgTypes, pa.fnFiles, pa.fileImports, pa.filePkgs)
-					if err == nil {
-						pa.pkgTypes[importPath] = importedEnv
-						fi.named[ref.Prefix] = importedEnv
-						exists = true
+				if importPath, ok := gsllibs.PathForPrefix(ref.Prefix); ok {
+					importedPkg, err := pa.prog.GetImport(importPath)
+					if err == nil && importedPkg != nil {
+						importedEnv, err = analyzePackage(importedPkg, importPath, pa.prog, pa.pkgTypes, pa.fnFiles, pa.fileImports, pa.filePkgs)
+						if err == nil {
+							pa.pkgTypes[importPath] = importedEnv
+							fi.named[ref.Prefix] = importedEnv
+							exists = true
+						}
 					}
 				}
 			}
@@ -179,17 +177,15 @@ func inferOperandType(op *program.Operand, env *TypeEnv, file *program.PackageFi
 				fi := pa.fileImports[file]
 				importedEnv, exists := fi.named[fc.Reference.Prefix]
 				if !exists {
-					importPath := fc.Reference.Prefix
-					if path, ok := gsllibs.PathForPrefix(fc.Reference.Prefix); ok {
-						importPath = path
-					}
-					importedPkg, err := pa.prog.GetImport(importPath)
-					if err == nil && importedPkg != nil {
-						importedEnv, err = analyzePackage(importedPkg, importPath, pa.prog, pa.pkgTypes, pa.fnFiles, pa.fileImports, pa.filePkgs)
-						if err == nil {
-							pa.pkgTypes[importPath] = importedEnv
-							fi.named[fc.Reference.Prefix] = importedEnv
-							exists = true
+					if importPath, ok := gsllibs.PathForPrefix(fc.Reference.Prefix); ok {
+						importedPkg, err := pa.prog.GetImport(importPath)
+						if err == nil && importedPkg != nil {
+							importedEnv, err = analyzePackage(importedPkg, importPath, pa.prog, pa.pkgTypes, pa.fnFiles, pa.fileImports, pa.filePkgs)
+							if err == nil {
+								pa.pkgTypes[importPath] = importedEnv
+								fi.named[fc.Reference.Prefix] = importedEnv
+								exists = true
+							}
 						}
 					}
 				}

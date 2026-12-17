@@ -761,11 +761,6 @@ defined in [README.md](../README.md):
     to the program specification (dependencies before dependents), alongside cyclic-reference
     detection.
 
-- [ ] **S30. Eliminate Hardcoded System Library Names & Tighten Auto-Import Resolution**
-  - Audit `program/auto_import.go` and assembler import resolution so system library names are
-    discovered from `stdlib` metadata rather than hardcoded, and auto-import only triggers when a
-    reference cannot be resolved to anything else.
-
 - [ ] **S32. Add Sync Test Between Python Wheel API & Go `omega-core` API (`omega-core#223`)**
   - Add an automated test verifying that `python/omega-core` exposes and stays in sync with the
     `gsl eval` / `omega-core` public API surface.
@@ -1070,3 +1065,10 @@ item IDs and historical measurements.
     `program.Operand.uiControl`, removed synthetic `ui*` lowering, added `gsl fix -uicontrol`,
     updated `examples/viewer/panels/mesh-import.js`, and retired direct `ui*` calls with a parse
     error suggesting `@...` and `gsl fix`.
+
+- [x] **S30. Eliminate Hardcoded System Library Names & Tighten Auto-Import Resolution**
+  - Updated `program.UpdateImports` to respect explicit import prefixes, package declarations,
+    function parameters, local variables, nested functions, and explicit dot-imports; updated
+    `internal/link` to reject bare undefined stdlib prefixes and convert swizzle accesses on
+    shadowing variables; gated `internal/types` lazy package lookup on `gsllibs.PathForPrefix`;
+    and replaced `gsllibs.All()` in `eval.isAutoImportable` with O(1) `gsllibs.PathForPrefix`.

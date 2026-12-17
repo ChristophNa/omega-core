@@ -673,15 +673,15 @@ func (e *Evaluator) applyMeshAssets(ctx context.Context, manifest map[string]str
 // for lib automatically, so a redundant explicit import of it in query source
 // is safe to drop.
 func isAutoImportable(lib string) bool {
-	if lib == "builtin" {
+	if lib == "" {
 		return false
 	}
-	for _, info := range gsllibs.All() {
-		if info.ImportPath == lib {
-			return true
-		}
+	prefix := lib
+	if i := strings.LastIndex(prefix, "/"); i >= 0 {
+		prefix = prefix[i+1:]
 	}
-	return false
+	path, ok := gsllibs.PathForPrefix(prefix)
+	return ok && path == lib
 }
 
 func isIdentByte(c byte) bool {
