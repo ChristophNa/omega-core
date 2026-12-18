@@ -10,8 +10,15 @@ from `1.0.0` onward).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
 ### Breaking
 
+- **The `program` Go API keeps annotations on what they annotate**: `program.Annotation` and
+  `PackageFile.annotations` are removed. A function's or assignment's `@material`, `@finish` or `@surface` is
+  its `surface` (`program.Surface`), and a function's `@deprecated` message is `Function.deprecated`.
+  `Parameter.kind` and `Parameter.anchor` are replaced by `Parameter.uiControl` (`program.UIControl`), which
+  `Operand.uiControl` also carries. Go code that reads them must move to the new fields (see Changed).
 - **Removed `program.GetImportFunc` in favor of `*program.Program` (`S7`)**: deleted
   `program.GetImportFunc` from `program/get_import.go` and updated exported Go SDK signatures
   (`assembler.AnalyzePackage`, `assembler/ui.Extract`, `assembler/ui.ExtractWithOperands`,
@@ -1437,7 +1444,8 @@ describes one by name.
 - Initial standalone release of `omega-core` (GSL parser, assembler, standard library, evaluator,
   backends, CLI tools, and `omega-core` Python wheel).
 
-[Unreleased]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.1.1...v0.1.2
