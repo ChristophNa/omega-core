@@ -79,18 +79,7 @@ func expand(prog *program.Program, share, keepReturnDerivs bool) (*program.Progr
 		imported[i] = dep
 	}
 
-	getImport := func(path string) (*program.Package, error) {
-		if prog != nil {
-			for _, dep := range imported {
-				if dep != nil {
-					if dep.Path == path || (path == "builtin" && (dep.Path == "builtin" || dep.Path == "")) {
-						return dep, nil
-					}
-				}
-			}
-		}
-		return prog.GetImport(path)
-	}
+	importProg := &program.Program{Primary: cloned.Primary, Dependencies: imported}
 
 	// Declared boxes are applied in every package before any is expanded, so a
 	// .box read anywhere sees them, a library's as well as the document's own.
@@ -118,7 +107,7 @@ func expand(prog *program.Program, share, keepReturnDerivs bool) (*program.Progr
 	}
 
 	exp := &expansion{
-		getImport:        getImport,
+		prog:             importProg,
 		share:            share,
 		keepReturnDerivs: keepReturnDerivs,
 		primary:          cloned.Primary,
@@ -150,8 +139,8 @@ func expand(prog *program.Program, share, keepReturnDerivs bool) (*program.Progr
 // here, and the companion is generated in the callee's own package, where its
 // body resolves (see rewrite's FnCall case).
 type expansion struct {
-	getImport program.GetImportFunc
-	share     bool
+	prog  *program.Program
+	share bool
 	// keepReturnDerivs leaves the DERIVs in the primary package's returns
 	// (ExpandSharedKeepingReturnDerivatives); primary is that package.
 	keepReturnDerivs bool
@@ -192,7 +181,7 @@ func (exp *expansion) scopeFor(pkg *program.Package) *pkgScope {
 		}
 	}
 
-	if ip, err := exp.getImport("builtin"); err == nil && ip != nil {
+	if ip, err := lookupImport(exp.prog, "builtin"); err == nil && ip != nil {
 		mergePackageNamespace(ip, decls, funcsList, funcsMap)
 	}
 
@@ -202,7 +191,7 @@ func (exp *expansion) scopeFor(pkg *program.Package) *pkgScope {
 		}
 		for _, imp := range f.Imports {
 			if imp.Prefix == "." {
-				if ip, err := exp.getImport(imp.Path); err == nil && ip != nil {
+				if ip, err := lookupImport(exp.prog, imp.Path); err == nil && ip != nil {
 					mergePackageNamespace(ip, decls, funcsList, funcsMap)
 				}
 			}
@@ -212,7 +201,7 @@ func (exp *expansion) scopeFor(pkg *program.Package) *pkgScope {
 		decls:      decls,
 		multiDecls: multiDecls,
 		funcsList:  funcsList,
-		imports:    collectImportNamespaces(pkg, exp.getImport),
+		imports:    collectImportNamespaces(pkg, exp.prog),
 		names: &shareNames{taken: func(name string) bool {
 			_, isDecl := decls[name]
 			_, isFunc := funcsList[name]
@@ -271,10 +260,10 @@ func (exp *expansion) rewritePackage(pkg *program.Package) error {
 		return nil
 	}
 	decls, multiDecls, funcsList, imports := s.decls, s.multiDecls, s.funcsList, s.imports
-	getImport, share, names := exp.getImport, exp.share, s.names
+	prog, share, names := exp.prog, exp.share, s.names
 
 	sec := &second{decls: decls, multiDecls: multiDecls, funcs: funcsList}
-	fr := newFrames(pkg, getImport, sec)
+	fr := newFrames(pkg, prog, sec)
 	r := &rewriter{
 		deriv:  &derivative{decls: decls, multiDecls: multiDecls, funcs: funcsList, imports: imports, own: ownFunctionNames(pkg), frames: fr},
 		sec:    sec,
@@ -464,9 +453,25 @@ func collectPackageAssignments(pkg *program.Package) map[string]*program.Operand
 // …) to their scopes, so a property that differentiates can inline a library
 // call rather than treat it as a given. Each namespace absorbs its own package's
 // dot-imports, since a library body resolves those names unqualified.
-func collectImportNamespaces(pkg *program.Package, getImport program.GetImportFunc) map[string]*namespace {
+// lookupImport resolves path from prog.Dependencies, treating a dependency
+// with an empty path as "builtin" for synthetic unit-test programs.
+func lookupImport(prog *program.Program, path string) (*program.Package, error) {
+	if prog == nil {
+		return nil, nil
+	}
+	if path == "builtin" {
+		for _, dep := range prog.Dependencies {
+			if dep != nil && (dep.Path == "builtin" || dep.Path == "") {
+				return dep, nil
+			}
+		}
+	}
+	return prog.GetImport(path)
+}
+
+func collectImportNamespaces(pkg *program.Package, prog *program.Program) map[string]*namespace {
 	out := map[string]*namespace{}
-	collectQualifiedNamespaces(pkg, getImport, out, map[string]bool{})
+	collectQualifiedNamespaces(pkg, prog, out, map[string]bool{})
 	// The builder auto-imports matrix and vector without a GSL import
 	// statement (see build's auto-import list), and dot-imported library
 	// bodies reference them qualified (builtin's cylinderZ uses vector.dirZ),
@@ -475,14 +480,14 @@ func collectImportNamespaces(pkg *program.Package, getImport program.GetImportFu
 		if _, done := out[auto]; done {
 			continue
 		}
-		if ip, err := getImport(auto); err == nil && ip != nil {
+		if ip, err := lookupImport(prog, auto); err == nil && ip != nil {
 			ns := &namespace{
 				path:       auto,
 				decls:      collectPackageAssignments(ip),
 				multiDecls: collectPackageMultiAssignments(ip),
 				funcs:      collectPackageFunctionsList(ip),
 			}
-			absorbDotImports(ip, getImport, ns, map[string]bool{auto: true})
+			absorbDotImports(ip, prog, ns, map[string]bool{auto: true})
 			out[auto] = ns
 		}
 	}
@@ -497,7 +502,7 @@ func collectImportNamespaces(pkg *program.Package, getImport program.GetImportFu
 // the primary scope, so the qualified prefixes their bodies reference (e.g.
 // builtin's cylinderZ using vector.dirZ) must resolve at the top level too.
 // The first package to claim a prefix keeps it.
-func collectQualifiedNamespaces(pkg *program.Package, getImport program.GetImportFunc,
+func collectQualifiedNamespaces(pkg *program.Package, prog *program.Program,
 	out map[string]*namespace, seen map[string]bool) {
 	for _, f := range pkg.Files {
 		if f == nil {
@@ -511,7 +516,7 @@ func collectQualifiedNamespaces(pkg *program.Package, getImport program.GetImpor
 			if _, done := out[prefix]; done {
 				continue
 			}
-			ip, err := getImport(imp.Path)
+			ip, err := lookupImport(prog, imp.Path)
 			if err != nil || ip == nil {
 				continue
 			}
@@ -521,7 +526,7 @@ func collectQualifiedNamespaces(pkg *program.Package, getImport program.GetImpor
 				multiDecls: collectPackageMultiAssignments(ip),
 				funcs:      collectPackageFunctionsList(ip),
 			}
-			absorbDotImports(ip, getImport, ns, map[string]bool{imp.Path: true})
+			absorbDotImports(ip, prog, ns, map[string]bool{imp.Path: true})
 			out[prefix] = ns
 			// A qualified import's body may itself call a second package
 			// qualified, and that prefix has to resolve here too. Same
@@ -529,7 +534,7 @@ func collectQualifiedNamespaces(pkg *program.Package, getImport program.GetImpor
 			// builtin's vector.dirZ needed a hardcoded special case above.
 			if !seen[imp.Path] {
 				seen[imp.Path] = true
-				collectQualifiedNamespaces(ip, getImport, out, seen)
+				collectQualifiedNamespaces(ip, prog, out, seen)
 			}
 		}
 	}
@@ -542,8 +547,8 @@ func collectQualifiedNamespaces(pkg *program.Package, getImport program.GetImpor
 				continue
 			}
 			seen[imp.Path] = true
-			if ip, err := getImport(imp.Path); err == nil && ip != nil {
-				collectQualifiedNamespaces(ip, getImport, out, seen)
+			if ip, err := lookupImport(prog, imp.Path); err == nil && ip != nil {
+				collectQualifiedNamespaces(ip, prog, out, seen)
 			}
 		}
 	}
@@ -551,7 +556,7 @@ func collectQualifiedNamespaces(pkg *program.Package, getImport program.GetImpor
 
 // absorbDotImports merges a library's own dot-imported names into its namespace,
 // following them transitively; seen guards against an import cycle.
-func absorbDotImports(pkg *program.Package, getImport program.GetImportFunc, ns *namespace, seen map[string]bool) {
+func absorbDotImports(pkg *program.Package, prog *program.Program, ns *namespace, seen map[string]bool) {
 	for _, f := range pkg.Files {
 		if f == nil {
 			continue
@@ -566,18 +571,18 @@ func absorbDotImports(pkg *program.Package, getImport program.GetImportFunc, ns 
 				continue
 			}
 			seen[imp.Path] = true
-			ip, err := getImport(imp.Path)
+			ip, err := lookupImport(prog, imp.Path)
 			if err != nil || ip == nil {
 				continue
 			}
 			mergePackageNamespace(ip, ns.decls, ns.funcs, nil)
-			absorbDotImports(ip, getImport, ns, seen)
+			absorbDotImports(ip, prog, ns, seen)
 		}
 		if builtinImp != nil {
 			seen[builtinImp.Path] = true
-			if ip, err := getImport(builtinImp.Path); err == nil && ip != nil {
+			if ip, err := lookupImport(prog, builtinImp.Path); err == nil && ip != nil {
 				mergePackageNamespace(ip, ns.decls, ns.funcs, nil)
-				absorbDotImports(ip, getImport, ns, seen)
+				absorbDotImports(ip, prog, ns, seen)
 			}
 		}
 	}

@@ -9,10 +9,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// GetImportFunc resolves an import path to its package. It mirrors
-// build.GetImportFunc without taking a dependency on the build package.
-type GetImportFunc func(path string) (*Package, error)
-
 // stdLoaders builds a read-only map of per-package sync.OnceValue unmarshalers
 // on first lookup.
 //

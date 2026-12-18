@@ -1,7 +1,6 @@
 package property
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/Gradient-Control-Laboratories/omega-core/program"
@@ -45,11 +44,10 @@ func layLib() *program.Package {
 	}}}
 }
 
-func layImport(path string) (*program.Package, error) {
-	if path == "lib" {
-		return layLib(), nil
-	}
-	return nil, fmt.Errorf("no package %q", path)
+func layProg() *program.Program {
+	lib := layLib()
+	lib.Path = "lib"
+	return &program.Program{Dependencies: []*program.Package{lib}}
 }
 
 func qualRef(name string) *program.Operand {
@@ -60,7 +58,7 @@ func qualRef(name string) *program.Operand {
 // library holds a preset that calls one.
 func TestUsesCallIgnoresAnUnreachedPreset(t *testing.T) {
 	doc := importPkg(qualCall("make"))
-	if usesCall(doc, layImport, layFunction) {
+	if usesCall(doc, layProg(), layFunction) {
 		t.Error("lib.withLay(m), which nothing calls, was counted as a lay")
 	}
 }
@@ -74,7 +72,7 @@ func TestUsesCallIgnoresAnUnreachedLocalFunction(t *testing.T) {
 			Returns:    []*program.Operand{qualCall("withLay", ref("m"), num(0), num(1))},
 		}}},
 	}}}
-	if usesCall(doc, layImport, layFunction) {
+	if usesCall(doc, layProg(), layFunction) {
 		t.Error("a local function nothing calls was counted as a lay")
 	}
 }
@@ -90,7 +88,7 @@ func TestUsesCallFollowsEveryPath(t *testing.T) {
 		"inside an expression": mul(num(2), qualCall("coat", num(1))),
 	}
 	for name, ret := range cases {
-		if !usesCall(importPkg(ret), layImport, layFunction) {
+		if !usesCall(importPkg(ret), layProg(), layFunction) {
 			t.Errorf("%s: the lay was not found", name)
 		}
 	}

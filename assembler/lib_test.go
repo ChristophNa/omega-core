@@ -1461,7 +1461,7 @@ branch() {
 }
 return branch();`
 
-		pkg, err := AnalyzePackage(src, nil)
+		pkg, err := AnalyzePackage(src)
 		if err != nil {
 			t.Fatalf("AnalyzePackage failed: %v", err)
 		}

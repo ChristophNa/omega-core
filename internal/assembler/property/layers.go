@@ -130,15 +130,15 @@ func analyzeLayers(prog *program.Program) *layers {
 		pkg:          pkg,
 		decls:        collectPackageAssignments(pkg),
 		mats:         collectPackageProperties(pkg, materialProperty),
-		plain:        newResolver(pkg, prog.GetImport, materialSpec),
+		plain:        newResolver(pkg, prog, materialSpec),
 		displaceMemo: map[string]bool{},
 		containsMemo: map[string]bool{},
 		displacing:   map[string]bool{},
 		emitted:      map[string]bool{},
 		inTree:       map[string]bool{},
 	}
-	l.indexScopes(prog.GetImport)
-	exp := &expansion{getImport: prog.GetImport, deps: prog.Dependencies, scopes: map[*program.Package]*pkgScope{}}
+	l.indexScopes(prog)
+	exp := &expansion{prog: prog, deps: prog.Dependencies, scopes: map[*program.Package]*pkgScope{}}
 	s := exp.scopeFor(pkg)
 	l.deriv = &derivative{
 		decls:      s.decls,

@@ -43,7 +43,7 @@ func TestAssignTableAndKeys(t *testing.T) {
 			},
 		},
 	}
-	table, resolver := Assign(pkg, nil)
+	table, resolver := Assign(&program.Program{Primary: pkg})
 	if len(table) != 2 {
 		t.Fatalf("expected 2 entries, got %d: %+v", len(table), table)
 	}
@@ -70,7 +70,7 @@ func TestAssignBaseOffsetAboveNumbered(t *testing.T) {
 			},
 		},
 	}
-	table, _ := Assign(pkg, nil)
+	table, _ := Assign(&program.Program{Primary: pkg})
 	if len(table) != 1 || table[0].Slot != 8 {
 		t.Fatalf("expected slot 8 (above numbered 7), got %+v", table)
 	}

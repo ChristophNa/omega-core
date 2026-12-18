@@ -41,10 +41,10 @@ func FoldProgramWithSlotsChecked(prog *program.Program, newChecker func(primary 
 	if prog == nil || prog.Primary == nil {
 		return prog, nil, nil
 	}
-	table, slots := meshslots.Assign(prog.Primary, prog.GetImport)
-	prog.Primary = FoldMeshIndicesAt(prog.Primary, prog.Primary.Path, prog.GetImport, slots)
+	table, slots := meshslots.Assign(prog)
+	prog.Primary = FoldMeshIndicesAt(prog.Primary, prog.Primary.Path, prog, slots)
 	for i, dep := range prog.Dependencies {
-		prog.Dependencies[i] = FoldMeshIndicesAt(dep, dep.Path, prog.GetImport, slots)
+		prog.Dependencies[i] = FoldMeshIndicesAt(dep, dep.Path, prog, slots)
 	}
 	var checker eval.ParameterChecker
 	if newChecker != nil {
@@ -53,9 +53,9 @@ func FoldProgramWithSlotsChecked(prog *program.Program, newChecker func(primary 
 	if _, err := eval.Fold(prog, checker); err != nil {
 		return nil, nil, err
 	}
-	prog.Primary = FoldMeshIndicesAt(prog.Primary, prog.Primary.Path, prog.GetImport, slots)
+	prog.Primary = FoldMeshIndicesAt(prog.Primary, prog.Primary.Path, prog, slots)
 	for i, dep := range prog.Dependencies {
-		prog.Dependencies[i] = FoldMeshIndicesAt(dep, dep.Path, prog.GetImport, slots)
+		prog.Dependencies[i] = FoldMeshIndicesAt(dep, dep.Path, prog, slots)
 	}
 	return prog, table, nil
 }
@@ -68,11 +68,11 @@ func FoldProgramMeshIndices(prog *program.Program, slots meshslots.Resolver) (*p
 	}
 	clone := &program.Program{}
 
-	clone.Primary = FoldMeshIndicesAt(prog.Primary, prog.Primary.Path, prog.GetImport, slots)
+	clone.Primary = FoldMeshIndicesAt(prog.Primary, prog.Primary.Path, prog, slots)
 	if len(prog.Dependencies) > 0 {
 		clone.Dependencies = make([]*program.Package, len(prog.Dependencies))
 		for i, dep := range prog.Dependencies {
-			clone.Dependencies[i] = FoldMeshIndicesAt(dep, dep.Path, prog.GetImport, slots)
+			clone.Dependencies[i] = FoldMeshIndicesAt(dep, dep.Path, prog, slots)
 		}
 	}
 
@@ -96,9 +96,9 @@ func FoldProgramMeshIndices(prog *program.Program, slots meshslots.Resolver) (*p
 	}
 
 	// Second pass of FoldMeshIndices to fold the resolved index variables
-	clone.Primary = FoldMeshIndicesAt(clone.Primary, prog.Primary.Path, prog.GetImport, slots)
+	clone.Primary = FoldMeshIndicesAt(clone.Primary, prog.Primary.Path, clone, slots)
 	for i, dep := range clone.Dependencies {
-		clone.Dependencies[i] = FoldMeshIndicesAt(dep, dep.Path, prog.GetImport, slots)
+		clone.Dependencies[i] = FoldMeshIndicesAt(dep, dep.Path, clone, slots)
 	}
 
 	return clone, nil
@@ -114,21 +114,21 @@ func FoldProgramMeshIndices(prog *program.Program, slots meshslots.Resolver) (*p
 // The original pkg (which may be a srcMgr-cached import) is never mutated.
 // Folding that fails or yields a non-scalar is left untouched, so legacy
 // numbered imports and genuinely-dynamic indices pass through unchanged.
-func FoldMeshIndices(pkg *program.Package, getImport program.GetImportFunc, slots meshslots.Resolver) *program.Package {
+func FoldMeshIndices(pkg *program.Package, prog *program.Program, slots meshslots.Resolver) *program.Package {
 	pkgPath := ""
 	if pkg != nil {
 		pkgPath = pkg.Path
 	}
-	return FoldMeshIndicesAt(pkg, pkgPath, getImport, slots)
+	return FoldMeshIndicesAt(pkg, pkgPath, prog, slots)
 }
 
 // FoldMeshIndicesAt folds an imported package with its module path.
-func FoldMeshIndicesAt(pkg *program.Package, pkgPath string, getImport program.GetImportFunc, slots meshslots.Resolver) *program.Package {
+func FoldMeshIndicesAt(pkg *program.Package, pkgPath string, prog *program.Program, slots meshslots.Resolver) *program.Package {
 	if pkg == nil {
 		return nil
 	}
 	clone := proto.Clone(pkg).(*program.Package)
-	f := &meshFolder{scope: clone, pkgPath: pkgPath, getImport: getImport, slots: slots}
+	f := &meshFolder{scope: clone, pkgPath: pkgPath, prog: prog, slots: slots}
 	for _, file := range clone.Files {
 		if file != nil {
 			f.file(file)
@@ -137,25 +137,11 @@ func FoldMeshIndicesAt(pkg *program.Package, pkgPath string, getImport program.G
 	return clone
 }
 
-// FoldingGetImport wraps getImport so every fetched package has its mesh index
-// arguments folded (via FoldMeshIndices) before the build inlines it. Pair it
-// with FoldMeshIndices on the root module so the whole graph the build sees has
-// literal indices.
-func FoldingGetImport(getImport program.GetImportFunc, slots meshslots.Resolver) program.GetImportFunc {
-	return func(path string) (*program.Package, error) {
-		pkg, err := getImport(path)
-		if err != nil || pkg == nil {
-			return pkg, err
-		}
-		return FoldMeshIndicesAt(pkg, path, getImport, slots), nil
-	}
-}
-
 type meshFolder struct {
-	scope     *program.Package
-	pkgPath   string
-	getImport program.GetImportFunc
-	slots     meshslots.Resolver
+	scope   *program.Package
+	pkgPath string
+	prog    *program.Program
+	slots   meshslots.Resolver
 }
 
 func (f *meshFolder) file(file *program.PackageFile) {
@@ -276,7 +262,7 @@ func (f *meshFolder) foldIndex(arg *program.Operand) *program.Operand {
 	if len(arg.ConstValues) == 1 {
 		return &program.Operand{Start: arg.Start, End: arg.End, T: &program.Operand_Value{Value: arg.ConstValues[0]}}
 	}
-	vals, err := eval.ConstPkgSlotsAt(arg, f.scope, f.pkgPath, f.getImport, f.slots)
+	vals, err := eval.ConstPkgSlotsAt(arg, f.scope, f.pkgPath, f.prog, f.slots)
 	if err != nil || len(vals) != 1 {
 		return arg
 	}

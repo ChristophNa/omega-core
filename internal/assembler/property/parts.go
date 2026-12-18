@@ -887,14 +887,6 @@ func boundedBox(bx *bbox) bool {
 // dependencies, builtin and its dot imports merged in, as Expand builds it.
 func partsBoxProp(prog *program.Program) *boxProp {
 	pkg := prog.Primary
-	getImport := func(path string) (*program.Package, error) {
-		for _, dep := range prog.Dependencies {
-			if dep != nil && (dep.Path == path || (path == "builtin" && (dep.Path == "builtin" || dep.Path == ""))) {
-				return dep, nil
-			}
-		}
-		return prog.GetImport(path)
-	}
 	decls := collectPackageAssignments(pkg)
 	multiDecls := collectPackageMultiAssignments(pkg)
 	funcsList := collectPackageFunctionsList(pkg)
@@ -904,7 +896,7 @@ func partsBoxProp(prog *program.Program) *boxProp {
 			mergePackageNamespace(dep, decls, funcsList, funcsMap)
 		}
 	}
-	if ip, err := getImport("builtin"); err == nil && ip != nil {
+	if ip, err := lookupImport(prog, "builtin"); err == nil && ip != nil {
 		mergePackageNamespace(ip, decls, funcsList, funcsMap)
 	}
 	for _, f := range pkg.Files {
@@ -913,14 +905,14 @@ func partsBoxProp(prog *program.Program) *boxProp {
 		}
 		for _, imp := range f.Imports {
 			if imp.Prefix == "." {
-				if ip, err := getImport(imp.Path); err == nil && ip != nil {
+				if ip, err := lookupImport(prog, imp.Path); err == nil && ip != nil {
 					mergePackageNamespace(ip, decls, funcsList, funcsMap)
 				}
 			}
 		}
 	}
 	return &boxProp{decls: decls, multiDecls: multiDecls, funcs: funcsList,
-		imports: collectImportNamespaces(pkg, getImport), own: ownFunctionNames(pkg), sliders: sliderNames(pkg)}
+		imports: collectImportNamespaces(pkg, prog), own: ownFunctionNames(pkg), sliders: sliderNames(pkg)}
 }
 
 // countPackageRefs counts every unprefixed reference to a name anywhere in the

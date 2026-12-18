@@ -7,6 +7,7 @@ import (
 	"github.com/Gradient-Control-Laboratories/omega-core/assembler"
 	"github.com/Gradient-Control-Laboratories/omega-core/assembler/ui"
 	"github.com/Gradient-Control-Laboratories/omega-core/internal/source"
+	"github.com/Gradient-Control-Laboratories/omega-core/program"
 )
 
 func TestExtractLocalSpline(t *testing.T) {
@@ -172,11 +173,11 @@ return length(p - p4.xyz);`
 		t.Fatalf("expected idempotent rewrite on literal controls")
 	}
 
-	analyzed, err := assembler.AnalyzePackage(rewritten, nil)
+	analyzed, err := assembler.AnalyzePackage(rewritten)
 	if err != nil {
 		t.Fatalf("AnalyzePackage: %v", err)
 	}
-	if got := ui.Extract(analyzed, nil); len(got) == 0 {
+	if got := ui.Extract(&program.Program{Primary: analyzed}); len(got) == 0 {
 		t.Fatal("expected ui.Extract on un-inlined analyzed package to extract controls")
 	}
 

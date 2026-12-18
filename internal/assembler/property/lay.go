@@ -23,8 +23,8 @@ const layFunction = "withLay"
 // does not count: a library can carry a preset that calls name, as material's
 // own `withLay(m)` does, without every document that imports it paying for a
 // lay. Without getImport only pkg itself is read.
-func usesCall(pkg *program.Package, getImport program.GetImportFunc, name string) bool {
-	w := &reach{getImport: getImport, name: name, seen: map[string]bool{}}
+func usesCall(pkg *program.Package, prog *program.Program, name string) bool {
+	w := &reach{prog: prog, name: name, seen: map[string]bool{}}
 	for _, f := range pkg.Files {
 		if f != nil && w.body(pkg, f, f.Assignments, f.Returns, nil) {
 			return true
@@ -35,8 +35,8 @@ func usesCall(pkg *program.Package, getImport program.GetImportFunc, name string
 
 // reach walks the declarations a program can reach, looking for a call.
 type reach struct {
-	getImport program.GetImportFunc
-	name      string
+	prog *program.Program
+	name string
 	// seen is the declarations already read, by package path and name, so a
 	// recursive or shared function is read once.
 	seen map[string]bool
@@ -158,7 +158,7 @@ func (w *reach) follow(pkg *program.Package, file *program.PackageFile, ref *pro
 // imports, else the import written with that prefix. Nothing without
 // getImport.
 func (w *reach) imports(file *program.PackageFile, prefix string) []*program.Package {
-	if w.getImport == nil || file == nil {
+	if w.prog == nil || file == nil {
 		return nil
 	}
 	var out []*program.Package
@@ -166,7 +166,7 @@ func (w *reach) imports(file *program.PackageFile, prefix string) []*program.Pac
 		if imp == nil || imp.PrefixOrSimpleName() != prefix {
 			continue
 		}
-		if dep, err := w.getImport(imp.Path); err == nil && dep != nil {
+		if dep, err := lookupImport(w.prog, imp.Path); err == nil && dep != nil {
 			out = append(out, dep)
 		}
 	}
