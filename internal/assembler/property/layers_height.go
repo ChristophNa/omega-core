@@ -27,6 +27,7 @@ type scope struct {
 
 // indexScopes records the primary package and every package it imports,
 // transitively, as scopes.
+// Invariant: prog is guaranteed non-nil by detectLayers.
 func (l *layers) indexScopes(prog *program.Program) {
 	l.scopes = map[string]*scope{}
 	var visit func(key string, pkg *program.Package)
@@ -51,7 +52,7 @@ func (l *layers) indexScopes(prog *program.Program) {
 				} else {
 					s.prefixes[imp.PrefixOrSimpleName()] = imp.Path
 				}
-				if _, done := l.scopes[imp.Path]; done || prog == nil {
+				if _, done := l.scopes[imp.Path]; done {
 					continue
 				}
 				if ip, err := lookupImport(prog, imp.Path); err == nil && ip != nil {
@@ -63,7 +64,7 @@ func (l *layers) indexScopes(prog *program.Program) {
 	visit(primaryScope, l.pkg)
 	// The builder imports matrix and vector without an import statement.
 	for _, auto := range []string{"matrix", "vector"} {
-		if _, done := l.scopes[auto]; done || prog == nil {
+		if _, done := l.scopes[auto]; done {
 			continue
 		}
 		if ip, err := lookupImport(prog, auto); err == nil && ip != nil {

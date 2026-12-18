@@ -152,9 +152,7 @@ func (w *walker) walkPackage(pkg *program.Package, pkgPath string) {
 			w.walkOperand(r, pkgPath)
 		}
 	}
-	if w.prog == nil {
-		return
-	}
+	// Invariant: w.prog is guaranteed non-nil by Assign.
 	for _, file := range pkg.Files {
 		if file == nil {
 			continue
@@ -237,10 +235,8 @@ func (w *walker) walkOperand(op *program.Operand, pkgPath string) {
 
 // maxAuthorIndex returns the largest author-chosen index across the graph's
 // legacy numbered imports, or -1 if there are none.
+// Invariant: prog and prog.Primary are guaranteed non-nil by Assign.
 func maxAuthorIndex(prog *program.Program) int {
-	if prog == nil || prog.Primary == nil {
-		return -1
-	}
 	max := -1
 	visited := map[string]bool{}
 	var walk func(p *program.Package)

@@ -63,11 +63,8 @@ func allPackages(prog *program.Program) []*program.Package {
 	return pkgs
 }
 
+// Invariant: pkg is guaranteed non-nil by Validate / collect.Program.
 func validatePackage(pkg *program.Package, prog *program.Program) error {
-	if pkg == nil {
-		return nil
-	}
-
 	for _, f := range pkg.Files {
 		if f == nil {
 			continue
@@ -91,10 +88,8 @@ func validatePackage(pkg *program.Package, prog *program.Program) error {
 	return nil
 }
 
+// Invariant: ft is guaranteed non-nil by the parser's PackageFile.FnTypes invariant.
 func validateFnType(ft *program.FnType, pkg *program.Package, file *program.PackageFile, prog *program.Program) error {
-	if ft == nil {
-		return nil
-	}
 	for _, g := range ft.Groups {
 		if g == nil {
 			continue

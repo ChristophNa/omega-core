@@ -71,8 +71,9 @@ func propertyFields(pkg *program.Package, prog *program.Program, spec fieldSpec)
 
 // layeredPropertyFields is propertyFields with each layered shape's value
 // switching by layer (layers.go); lay nil switches nothing.
+// Invariant: pkg is guaranteed non-nil by upstream assembler and test callers.
 func layeredPropertyFields(pkg *program.Package, prog *program.Program, spec fieldSpec, lay *layers) ([]*program.Operand, error) {
-	if pkg == nil || !packageHasProperty(pkg, spec.name) {
+	if !packageHasProperty(pkg, spec.name) {
 		return nil, nil
 	}
 	r := newResolver(pkg, prog, spec)

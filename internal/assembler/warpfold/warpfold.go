@@ -13,11 +13,9 @@ import (
 
 // GraphPackages returns every package in the import graph rooted at prog.Primary (with optional byte
 // overrides) that contains any warp-related import or builtin call.
+// Invariant: prog and prog.Primary are guaranteed non-nil by callers.
 func GraphPackages(prog *program.Program, overrides map[string][]byte) []WarpGraphPkg {
 	var out []WarpGraphPkg
-	if prog == nil || prog.Primary == nil {
-		return out
-	}
 	root := prog.Primary
 	if HasWarpCall(root) {
 		out = append(out, WarpGraphPkg{Path: "", Pkg: root})
