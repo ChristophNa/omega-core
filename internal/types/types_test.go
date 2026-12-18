@@ -10,13 +10,24 @@ import (
 	"github.com/Gradient-Control-Laboratories/omega-core/program"
 )
 
+func newSelfContainedProgram(primary *program.Package) *program.Program {
+	builtinPkg := program.GetStdPackage("builtin")
+	builtinPkg.Path = "builtin"
+	vecPkg := program.GetStdPackage("vector")
+	vecPkg.Path = "vector"
+	return &program.Program{
+		Primary:      primary,
+		Dependencies: []*program.Package{builtinPkg, vecPkg},
+	}
+}
+
 func parseProgram(t *testing.T, src string) *program.Program {
 	t.Helper()
 	res, err := parser.ParsePackage([]string{src})
 	if err != nil {
 		t.Fatalf("ParsePackage failed: %v", err)
 	}
-	return &program.Program{Primary: res.Package}
+	return newSelfContainedProgram(res.Package)
 }
 
 func val(v float64) *program.Operand {
@@ -52,7 +63,7 @@ func TestAnalyze_MismatchedBinaryOps(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err == nil {
@@ -73,7 +84,7 @@ func TestAnalyze_ValidBroadcasting(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err != nil {
@@ -104,7 +115,7 @@ func TestAnalyze_SwizzleBounds(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err == nil {
@@ -131,7 +142,7 @@ func TestAnalyze_MatrixVecMultiply(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err != nil {
@@ -162,7 +173,7 @@ func TestAnalyze_Indexing(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err != nil {
@@ -198,7 +209,7 @@ func TestAnalyze_PropertyExpressionIsTyped(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	if err := Analyze(prog); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -235,7 +246,7 @@ func TestAnalyze_MinMaxNotOperations(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err != nil {
@@ -286,7 +297,7 @@ func TestAnalyze_SwizzleValid(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err != nil {
@@ -316,7 +327,7 @@ func TestAnalyze_SelectValid(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err != nil {
@@ -343,7 +354,7 @@ func TestAnalyze_SelectMismatched(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err == nil {
@@ -392,7 +403,7 @@ func TestAnalyze_NamedPrimaryPackage(t *testing.T) {
 			},
 		},
 	}
-	prog := &program.Program{Primary: pkg}
+	prog := newSelfContainedProgram(pkg)
 
 	err := Analyze(prog)
 	if err != nil {
@@ -494,7 +505,7 @@ func TestAnalyze_CrossAndBuiltinVec3(t *testing.T) {
 				},
 			},
 		}
-		return Analyze(&program.Program{Primary: pkg})
+		return Analyze(newSelfContainedProgram(pkg))
 	}
 
 	// Valid cases
@@ -543,15 +554,13 @@ func TestAnalyze_CrossAndBuiltinVec3(t *testing.T) {
 func TestAnalyze_InternalErrors(t *testing.T) {
 	// 1. Unspecified operation returns *internal.InternalError
 	unspecifiedExpr := program.NewExpression(program.Operation_UNSPECIFIED_OPERAND, nil, nil, nil)
-	prog1 := &program.Program{
-		Primary: &program.Package{
-			Files: []*program.PackageFile{
-				{
-					Returns: []*program.Operand{unspecifiedExpr},
-				},
+	prog1 := newSelfContainedProgram(&program.Package{
+		Files: []*program.PackageFile{
+			{
+				Returns: []*program.Operand{unspecifiedExpr},
 			},
 		},
-	}
+	})
 	err1 := Analyze(prog1)
 	if err1 == nil {
 		t.Fatal("expected error for UNSPECIFIED_OPERAND, got nil")
@@ -563,15 +572,13 @@ func TestAnalyze_InternalErrors(t *testing.T) {
 
 	// 2. Unexpanded Operation_DERIV returns *internal.InternalError
 	derivExpr := program.NewExpression(program.Operation_DERIV, []*program.Operand{val(1.0)}, nil, nil)
-	prog2 := &program.Program{
-		Primary: &program.Package{
-			Files: []*program.PackageFile{
-				{
-					Returns: []*program.Operand{derivExpr},
-				},
+	prog2 := newSelfContainedProgram(&program.Package{
+		Files: []*program.PackageFile{
+			{
+				Returns: []*program.Operand{derivExpr},
 			},
 		},
-	}
+	})
 	err2 := Analyze(prog2)
 	if err2 == nil {
 		t.Fatal("expected error for unexpanded DERIV, got nil")

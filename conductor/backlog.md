@@ -599,10 +599,8 @@ defined in [README.md](../README.md):
     legacy comments are parsed, and subsequently delete `legacy_scene.go`.
 
 - [ ] **S7. Make `program.Program` Self-Contained & Remove `program.GetImportFunc` / Global Fallback**
-  - Ensure `internal/collect`, `internal/link`, and lowering passes populate `prog.Dependencies`
-    with every referenced standard library package (updating synthetic `Program` structs in unit
-    tests), remove the global `stdPackage(path)` fallback in `program/get_import.go` (resolving
-    its `"Remove this when possible"` `TODO`), and remove `program.GetImportFunc` once callers
+  - *(Global `stdPackage(path)` fallback removed from `(*Program).GetImport` in `program/get_import.go`
+    and synthetic test fixtures updated; remaining:)* remove `program.GetImportFunc` once callers
     resolve imports directly from `prog.Dependencies`.
 
 - [ ] **S10. Replace WGSL Backend Regexes, `NumericOp.Codegen` & Post-Unrolling Fallbacks**
