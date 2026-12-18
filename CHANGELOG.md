@@ -104,6 +104,9 @@ from `1.0.0` onward).
   directly from GCS (`gs://gcl-test-475901-omega-core-ci-artifacts/omega-core/`).
 ### Fixed
 
+- **`gsl` in the wheel no longer offers `gsl serve`**: where no `serve` program is installed beside `gsl` or on
+  PATH, as in the wheel, `gsl --help` leaves `serve` out, and `gsl serve` says that `gsl viewer` opens the viewer
+  instead of saying to run `./tool/build-cli.sh`.
 - **Tightened standard library auto-import resolution (`S30`)**: `program.UpdateImports` now
   respects explicit import prefixes, package-level declarations, function parameters, local
   variables, and nested functions so stdlib packages are not auto-imported when an identifier
