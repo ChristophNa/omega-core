@@ -13,10 +13,10 @@ and without which no wheel is built.
 ``.gsl`` files of ``examples`` and its ``assets``). Only files git tracks are packaged, so a checkout's scratch files
 stay out of the wheel; without git, every file but dotfiles is.
 
-The tag is ``OMEGA_CORE_TAG`` when set (CI sets ``manylinux_2_28_<arch>`` for programs built in that image), else this
-machine's: ``macosx_11_0_<arch>`` on macOS (the build script sets that deployment target), ``linux_<arch>`` on Linux,
-which PyPI refuses, so a Linux wheel for PyPI is always one CI built and named, and ``win_<arch>`` on Windows, whose
-programs are ``gsl.exe``, ``compile.exe`` and ``fix.exe``.
+The tag is ``OMEGA_CORE_TAG`` when set (CI sets ``manylinux_2_28_<arch>`` or ``musllinux_1_2_<arch>`` for programs
+built in that image), else this machine's: ``macosx_11_0_<arch>`` on macOS (the build script sets that deployment
+target), ``linux_<arch>`` on Linux, which PyPI refuses, so a Linux wheel for PyPI is always one CI built and named,
+and ``win_<arch>`` on Windows, whose programs are ``gsl.exe``, ``compile.exe`` and ``fix.exe``.
 """
 
 from __future__ import annotations

@@ -37,6 +37,11 @@ from `1.0.0` onward).
 
 ### Added
 
+- **musl Linux wheels (x86_64, aarch64)**: `pip install omega-core` on Alpine and other musl 1.2+ systems installs
+  the musllinux_1_2 wheel. It is built in the musllinux_1_2 image, with `compile` linking libstdc++ in, so it loads
+  only musl's libc and Alpine needs nothing installed (`tool/build-wheel.sh` checks this). The wheel's tests run
+  in `python:3.12-alpine`. `wheel-musllinux-x86_64.yml` builds x86_64 on pull requests and main, and
+  `wheel-musllinux-arm64.yml` builds aarch64 on main, as glibc Linux arm64 does; `wheels.yml` publishes both.
 - **Video export in the viewer**: the Export panel's `Video (MP4)` format writes the view as H.264,
   from time 0 to the document's `@duration`, or to the Parameters panel's end time without one, at
   1/4, 1/2 or 1× the view's size and 30 frames a second. Each frame is drawn at its own time, so a

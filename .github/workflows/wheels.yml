@@ -2,13 +2,13 @@ name: Wheels
 
 # Release and PyPI publishing workflow for the omega-core Python wheel (python/omega-core).
 #
-# Per-platform CI runs on `main` and pull requests live in wheel-{linux,macos}-{x86_64,arm64}.yml and
-# wheel-windows-x86_64.yml, all sharing ./.github/workflows/_wheel-platform.yml so each platform has its
+# Per-platform CI runs on `main` and pull requests live in wheel-{linux,musllinux,macos}-{x86_64,arm64}.yml
+# and wheel-windows-x86_64.yml, all sharing ./.github/workflows/_wheel-platform.yml so each platform has its
 # own status badge and independent concurrency/re-runs.
 #
 # Publishing is explicit, never a merge: pushing a tag v<version> whose version is the toolchain's
 # (internal/version/version.go), or running this workflow on main with `publish` set (which tags the
-# commit v<version> itself), builds and tests all five platforms and publishes the wheels to PyPI
+# commit v<version> itself), builds and tests all seven platforms and publishes the wheels to PyPI
 # through trusted publishing (the `pypi` environment; no token is stored). PyPI must list this
 # repository and workflow (`wheels.yml`) as omega-core's trusted publisher first.
 
@@ -80,9 +80,33 @@ jobs:
       protoc_sha256: d1cede9e308cc3eb072392af1c02ccae4bdd3d2f374ec2970dbd8cdfdaa91363
       test_matrix: '{"include":[{"runner":"windows-2025","python":"3.12"}]}'
 
+  musllinux_x86_64:
+    name: musl Linux x86_64
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: musllinux_1_2_x86_64
+      runner: ubuntu-latest
+      container: quay.io/pypa/musllinux_1_2_x86_64
+      protoc: linux-x86_64
+      protoc_sha256: a45cda0989c17dd950db55f6fbe1e5814c50fda08e87aa422980ac1f89dddbbc
+      test_matrix: '{"include":[{"runner":"ubuntu-latest","python":"3.12"}]}'
+      test_alpine: true
+
+  musllinux_arm64:
+    name: musl Linux arm64
+    uses: ./.github/workflows/_wheel-platform.yml
+    with:
+      tag: musllinux_1_2_aarch64
+      runner: ubuntu-24.04-arm
+      container: quay.io/pypa/musllinux_1_2_aarch64
+      protoc: linux-aarch_64
+      protoc_sha256: 36b518ac14d90351cc6598228ed2bbe5afe4e357b1af470b07e0ec1609875de2
+      test_matrix: '{"include":[{"runner":"ubuntu-24.04-arm","python":"3.12"}]}'
+      test_alpine: true
+
   publish:
     name: Publish to PyPI
-    needs: [linux_x86_64, linux_arm64, macos_x86_64, macos_arm64, windows_x86_64]
+    needs: [linux_x86_64, linux_arm64, musllinux_x86_64, musllinux_arm64, macos_x86_64, macos_arm64, windows_x86_64]
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')

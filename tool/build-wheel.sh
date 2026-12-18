@@ -14,7 +14,11 @@ set -euo pipefail
 #   and Python named python3. compile.exe links libstdc++, libgcc and winpthreads in; the check below is that
 #   it imports only Windows' own DLLs.
 #
-#   env: OMEGA_CORE_TAG    the wheel's platform tag (CI: manylinux_2_28_<arch>, win_amd64); default this machine's
+#   musl Linux (the musllinux_1_2 images): Alpine has no libstdc++ unless it is installed, so compile links
+#   libstdc++ in as well and loads only musl's libc, which the check below holds it to.
+#
+#   env: OMEGA_CORE_TAG    the wheel's platform tag (CI: manylinux_2_28_<arch>, musllinux_1_2_<arch>, win_amd64);
+#                         default this machine's
 #        OMEGA_CORE_GLIBC  the newest glibc symbol version compile may need (default 2.28), Linux only;
 #                         libstdc++'s are capped as manylinux_2_28 caps them (GLIBCXX 3.4.25, CXXABI 1.3.11)
 #
@@ -27,6 +31,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && { pwd -W 2>/dev/null || pwd; })"
 OUT="${ROOT_DIR}/target/static/bin"
 EXE=""
 PROGRAMS_ONLY=false
+MUSL=false
 [ "${1:-}" = "--programs-only" ] && PROGRAMS_ONLY=true
 
 fail() { echo "build-wheel: $*" >&2; exit 1; }
@@ -39,7 +44,19 @@ done
 
 case "$(uname -s)" in
   Darwin) export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
-  Linux) ;;
+  Linux)
+    # musl's ldd names itself on --version (and exits 1); glibc's does not.
+    if { ldd --version 2>&1 || true; } | grep -qi musl; then
+      MUSL=true
+      # A folder holding only libstdc++.a, searched before the system's, so -lstdc++ (internal/fidget and
+      # backend/mesh/manifold link_static.go) finds the static library rather than libstdc++.so.
+      static_cxx="${ROOT_DIR}/target/static/musl-libstdcxx"
+      mkdir -p "${static_cxx}"
+      ln -sf "$(g++ -print-file-name=libstdc++.a)" "${static_cxx}/libstdc++.a"
+      [ -e "${static_cxx}/libstdc++.a" ] || fail "no libstdc++.a here: install the static C++ library"
+      export CGO_LDFLAGS="${CGO_LDFLAGS:-} -L${static_cxx}"
+    fi
+    ;;
   MINGW*|MSYS*) EXE=".exe" ;;
   *) fail "no wheel build for $(uname -s) yet" ;;
 esac
@@ -74,17 +91,23 @@ case "$(uname -s)" in
     ;;
   Linux)
     readelf -d "${OUT}/compile" | grep NEEDED
-    foreign="$(readelf -d "${OUT}/compile" | awk '/NEEDED/{print $NF}' | tr -d '[]' |
-      grep -vE '^(libc|libm|libdl|libpthread|librt|libstdc\+\+|ld-linux[-a-z0-9_]*)\.so' || true)"
-    [ -z "${foreign}" ] || fail "compile loads libraries outside glibc and libstdc++: ${foreign}"
-    # The newest version of each symbol family compile needs, against manylinux_2_28's.
-    for family_limit in "GLIBC ${OMEGA_CORE_GLIBC:-2.28}" "GLIBCXX 3.4.25" "CXXABI 1.3.11"; do
-      set -- ${family_limit}
-      newest="$(objdump -T "${OUT}/compile" | grep -o "$1_[0-9][0-9.]*" | sed "s/^$1_//" | sort -V | tail -1)"
-      echo "newest $1 symbol: ${newest:-none} (limit $2)"
-      [ -z "${newest}" ] || [ "$(printf '%s\n%s\n' "${newest}" "$2" | sort -V | tail -1)" = "$2" ] ||
-        fail "compile needs $1 ${newest}, newer than $2"
-    done
+    if ${MUSL}; then
+      foreign="$(readelf -d "${OUT}/compile" | awk '/NEEDED/{print $NF}' | tr -d '[]' |
+        grep -vE '^(libc\.musl-[a-z0-9_]+\.so\.1|ld-musl-[a-z0-9_]+\.so\.1)$' || true)"
+      [ -z "${foreign}" ] || fail "compile loads libraries besides musl's libc: ${foreign}"
+    else
+      foreign="$(readelf -d "${OUT}/compile" | awk '/NEEDED/{print $NF}' | tr -d '[]' |
+        grep -vE '^(libc|libm|libdl|libpthread|librt|libstdc\+\+|ld-linux[-a-z0-9_]*)\.so' || true)"
+      [ -z "${foreign}" ] || fail "compile loads libraries outside glibc and libstdc++: ${foreign}"
+      # The newest version of each symbol family compile needs, against manylinux_2_28's.
+      for family_limit in "GLIBC ${OMEGA_CORE_GLIBC:-2.28}" "GLIBCXX 3.4.25" "CXXABI 1.3.11"; do
+        set -- ${family_limit}
+        newest="$(objdump -T "${OUT}/compile" | grep -o "$1_[0-9][0-9.]*" | sed "s/^$1_//" | sort -V | tail -1)"
+        echo "newest $1 symbol: ${newest:-none} (limit $2)"
+        [ -z "${newest}" ] || [ "$(printf '%s\n%s\n' "${newest}" "$2" | sort -V | tail -1)" = "$2" ] ||
+          fail "compile needs $1 ${newest}, newer than $2"
+      done
+    fi
     ;;
   MINGW*|MSYS*)
     objdump -p "${OUT}/compile.exe" | grep "DLL Name"

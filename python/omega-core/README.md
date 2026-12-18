@@ -274,8 +274,9 @@ the wheel was not built for. `omega_core.version()` is the release, such as `"0.
 ## Platforms
 
 Each wheel holds `gsl`, `compile` and `fix` (what `gsl fix` runs) for one platform: macOS 11+ (arm64,
-x86_64), Linux with glibc 2.28+ (x86_64, aarch64) and Windows 10+ (x86_64). `compile` links omega's render library
-statically, so no program loads anything but the system's libraries.
+x86_64), Linux with glibc 2.28+ (x86_64, aarch64), Linux with musl 1.2+, such as Alpine (x86_64, aarch64), and
+Windows 10+ (x86_64). `compile` links omega's render library statically, so no program loads anything but the
+system's libraries; on musl it links the C++ library in too, so Alpine needs nothing installed.
 
 ## Building
 

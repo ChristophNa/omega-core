@@ -7,7 +7,8 @@ package manifold
 // internal/fidget does the render library, so a program that uses it loads only the system's libraries.
 // tool/build-wheel.sh builds it with
 //   cargo rustc -p manifold_glue --release --crate-type staticlib --target-dir target/static
-// which bundles the vendored manifold. The C++ runtime is the system's.
+// which bundles the vendored manifold. The C++ runtime is the system's, but on musl Linux libstdc++ is linked in
+// (see internal/fidget's link_static.go).
 #cgo LDFLAGS: ${SRCDIR}/../../../target/static/release/libmanifold_glue.a
 #cgo darwin LDFLAGS: -lc++
 #cgo linux LDFLAGS: -lstdc++ -lm
