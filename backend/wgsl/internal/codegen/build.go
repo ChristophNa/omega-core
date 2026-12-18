@@ -52,7 +52,7 @@ func WGSLWithParts(
 		d.spinodoidUsed = prog.GlobalTextures.UsesSpinodoid
 		d.warpUsed = prog.GlobalTextures.UsesWarpField
 	}
-	controls, operands := ui.ExtractWithOperands(prog.Primary, prog.GetImport)
+	controls, operands := ui.ExtractWithOperands(prog)
 	d.uiParamOperands = operands
 	for _, control := range controls {
 		for _, param := range control.Params {

@@ -42,7 +42,7 @@ func SliceDocument(
 		idPrefix:    idPrefix,
 		nextLeaf:    0,
 		varBindings: buildVarBindings(assignments),
-		getImport:   prog.GetImport,
+		prog:        prog,
 	}
 
 	roots := make([]*MeshPlanNode, 0, len(returns))
@@ -90,7 +90,7 @@ type sliceCtx struct {
 	varBindings   map[string]*program.Operand
 	pendingLeaves []*pendingSdfLeaf
 	subtrees      []SdfSubtree
-	getImport     program.GetImportFunc
+	prog          *program.Program
 	// meshOps is set once the slicer carves out a mesh placement or a mesh boolean.
 	meshOps bool
 }
@@ -286,7 +286,7 @@ func (c *sliceCtx) expandMeshList(op *program.Operand) []*program.Operand {
 }
 
 func (c *sliceCtx) sliceMeshLiteral(op *program.Operand, fc *program.FnCall) (*MeshPlanNode, error) {
-	decl, err := parseMeshArgs(fc, c.module, c.getImport)
+	decl, err := parseMeshArgs(fc, c.module, c.prog)
 	if err != nil {
 		return nil, fmt.Errorf("slicer: mesh() arg eval failed: %w", err)
 	}

@@ -16,10 +16,10 @@ import (
 func TestColorMapOverQualifiedLibraryList(t *testing.T) {
 	// lib: tbl = [[1, 2], [3, 4], [5, 6]]
 	row := func(a, b float64) *program.Operand { return nary(program.Operation_COLLECT, num(a), num(b)) }
-	lib := &program.Package{Files: []*program.PackageFile{{
+	lib := &program.Package{Path: "lib", Files: []*program.PackageFile{{
 		Assignments: []*program.Assignment{assignDecl("tbl", nary(program.Operation_COLLECT, row(1, 2), row(3, 4), row(5, 6)))},
 	}}}
-	getImport := func(path string) (*program.Package, error) { return lib, nil }
+	prog := &program.Program{Dependencies: []*program.Package{lib}}
 
 	// sel(pr) { return pr.y; }   sum(acc, v) { return acc + v; }
 	sel := &program.Function{
@@ -61,7 +61,7 @@ func TestColorMapOverQualifiedLibraryList(t *testing.T) {
 		Returns: []*program.Operand{bin(program.Operation_MIN, ref("a"), ref("b"))},
 	}}}
 
-	fields, err := ColorFields(pkg, getImport)
+	fields, err := ColorFields(pkg, prog)
 	if err != nil {
 		t.Fatalf("ColorFields: %v", err)
 	}

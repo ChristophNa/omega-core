@@ -519,6 +519,21 @@ func (v *linkVisitor) VisitReference(op *program.Operand, ref *program.Reference
 		prefix := ref.Prefix
 		name := ref.Name
 
+		if isAccessor(name) {
+			target := &program.Operand{
+				Start: op.Start,
+				End:   op.End,
+				T: &program.Operand_Reference{
+					Reference: &program.Reference{
+						Prefix: "",
+						Name:   prefix,
+					},
+				},
+			}
+			op.T = program.NewAccess(target, name, op.End).T
+			return program.VisitOperand(op, v)
+		}
+
 		propRef := &program.PropertyRef{
 			Reference: &program.Reference{
 				Prefix: "",
@@ -858,35 +873,6 @@ func (l *linker) resolveRef(op *program.Operand, ref *program.Reference, currSco
 
 	elem := currScope.NamedElem(ref.Name)
 	if elem == nil {
-		if pkgPath, isSystem := gsllibs.PathForPrefix(ref.Name); isSystem {
-			var depPkgScope *scope.PkgScope
-			for _, dep := range l.prog.Dependencies {
-				if dep.Path == pkgPath {
-					depPkgScope = l.progScope.Dependencies[pkgPath]
-					break
-				}
-			}
-
-			if depPkgScope == nil && l.srcMgr != nil {
-				var err error
-				depPkgScope, err = l.loadAndScopeDependency(pkgPath, currScope, op)
-				if err != nil {
-					return nil, currScope.Err(op.Start, fmt.Errorf("undefined identifier: %s (failed to load: %w)", ref.Name, err))
-				}
-			}
-
-			if depPkgScope != nil {
-				fileScope := currScope.PkgFileScope()
-				autoImp := program.NewImport("", pkgPath, &program.Location{Line: 1, Column: 1}, &program.Location{Line: 1, Column: 1})
-				fileScope.File.Imports = append(fileScope.File.Imports, autoImp)
-				fileScope.AddImportRef(ref.Name, depPkgScope)
-
-				elem = currScope.NamedElem(ref.Name)
-			}
-		}
-	}
-
-	if elem == nil {
 		return nil, currScope.Err(op.Start, suggest.Undefined(currScope, ref.Name))
 	}
 	return elem, nil
@@ -945,6 +931,18 @@ func (l *linker) loadAndScopeDependency(
 	}
 
 	return depScope, nil
+}
+
+func isAccessor(name string) bool {
+	if len(name) == 0 || len(name) > 4 {
+		return false
+	}
+	for _, c := range name {
+		if c != 'x' && c != 'y' && c != 'z' && c != 'w' {
+			return false
+		}
+	}
+	return true
 }
 
 func isTopologyBuiltin(name string) bool {

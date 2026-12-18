@@ -57,7 +57,7 @@ return meshDifference(mesh(importId, xf), cavity);`
 	sliders := slider.Extract(src, sliced.Primary)
 	require.Len(t, sliders, 1)
 	require.Contains(t, rendered.WGSL, sliders[0].ParamName+": f32")
-	controls := ui.Extract(sliced.Primary, sliced.GetImport)
+	controls := ui.Extract(sliced)
 	require.Len(t, controls, 2)
 	for _, c := range controls {
 		for _, p := range c.Params {

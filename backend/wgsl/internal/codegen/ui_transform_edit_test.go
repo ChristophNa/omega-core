@@ -40,7 +40,7 @@ return branch();`
 				}
 				var spline ui.Control
 				var spans []edit.Span
-				for _, control := range ui.Extract(res.Program.Primary, res.Program.GetImport) {
+				for _, control := range ui.Extract(res.Program) {
 					if control.Kind == ui.KindSpline {
 						spline = control
 					}

@@ -23,7 +23,7 @@ import (
 func parseMeshArgs(
 	fc *program.FnCall,
 	pkg *program.Package,
-	getImport program.GetImportFunc,
+	prog *program.Program,
 ) (MeshDecl, error) {
 	var decl MeshDecl
 	if fc == nil {
@@ -39,7 +39,7 @@ func parseMeshArgs(
 			idx := args[0].ConstValues
 			if len(idx) == 0 {
 				var err error
-				idx, err = eval.ConstPkg(args[0], pkg, getImport)
+				idx, err = eval.ConstPkg(args[0], pkg, prog)
 				if err != nil {
 					return decl, fmt.Errorf("mesh() first argument: %w", err)
 				}
@@ -60,7 +60,7 @@ func parseMeshArgs(
 		v = args[1].ConstValues
 	} else {
 		var err error
-		v, err = eval.ConstPkg(args[1], pkg, getImport)
+		v, err = eval.ConstPkg(args[1], pkg, prog)
 		if err != nil {
 			return decl, fmt.Errorf("mesh() placement: %w", err)
 		}
@@ -80,7 +80,7 @@ func parseMeshArgs(
 			r = args[2].ConstValues
 		} else {
 			var err error
-			r, err = eval.ConstPkg(args[2], pkg, getImport)
+			r, err = eval.ConstPkg(args[2], pkg, prog)
 			if err != nil {
 				return decl, fmt.Errorf("mesh() rotation matrix: %w", err)
 			}

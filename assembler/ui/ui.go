@@ -104,62 +104,63 @@ func RewriteSplineControls(source string, controls []Control) (string, int, int,
 	return source, splines, len(seen), nil
 }
 
-func Extract(pkg *program.Package, getImport program.GetImportFunc) []Control {
-	controls, _ := ExtractWithOperands(pkg, getImport)
+func Extract(prog *program.Program) []Control {
+	controls, _ := ExtractWithOperands(prog)
 	return controls
 }
 
 // ExtractWithOperands also binds editable literals to their actual AST operands.
 // Inlining can copy a control, or put an unrelated imported literal at the same
 // source span. Every control copy shares its parameter; other literals do not.
-func ExtractWithOperands(pkg *program.Package, getImport program.GetImportFunc) ([]Control, map[*program.Operand]edit.Span) {
+func ExtractWithOperands(prog *program.Program) ([]Control, map[*program.Operand]edit.Span) {
 	operands := make(map[*program.Operand]edit.Span)
-	if pkg == nil {
+	if prog == nil || prog.Primary == nil {
 		return nil, operands
 	}
+	pkg := prog.Primary
 	var out []Control
 	// Invariant: pkg.Files, FnTypes, Groups, and Functions are guaranteed non-nil by the parser.
 	for _, f := range pkg.Files {
 		for _, assign := range f.Assignments {
-			collect(assign.Expression, pkg, getImport, &out, operands)
+			collect(assign.Expression, pkg, prog, &out, operands)
 		}
 		for _, fnType := range f.FnTypes {
-			collectFnType(fnType, pkg, getImport, &out, operands)
+			collectFnType(fnType, pkg, prog, &out, operands)
 		}
 		for _, ret := range f.Returns {
-			collect(ret, pkg, getImport, &out, operands)
+			collect(ret, pkg, prog, &out, operands)
 		}
 	}
 	return out, operands
 }
 
-func collectFunction(fn *program.Function, pkg *program.Package, getImport program.GetImportFunc, out *[]Control, operands map[*program.Operand]edit.Span) {
+func collectFunction(fn *program.Function, pkg *program.Package, prog *program.Program, out *[]Control, operands map[*program.Operand]edit.Span) {
 	pkg = &program.Package{Path: pkg.Path, Files: append([]*program.PackageFile{{Assignments: fn.Assignments, FnTypes: fn.FnTypes}}, pkg.Files...)}
 	for _, assign := range fn.Assignments {
-		collect(assign.Expression, pkg, getImport, out, operands)
+		collect(assign.Expression, pkg, prog, out, operands)
 	}
 	for _, ret := range fn.Returns {
-		collect(ret, pkg, getImport, out, operands)
+		collect(ret, pkg, prog, out, operands)
 	}
 	for _, fnType := range fn.FnTypes {
-		collectFnType(fnType, pkg, getImport, out, operands)
+		collectFnType(fnType, pkg, prog, out, operands)
 	}
 }
 
-func collectFnType(fnType *program.FnType, pkg *program.Package, getImport program.GetImportFunc, out *[]Control, operands map[*program.Operand]edit.Span) {
+func collectFnType(fnType *program.FnType, pkg *program.Package, prog *program.Program, out *[]Control, operands map[*program.Operand]edit.Span) {
 	for _, group := range fnType.Groups {
 		for _, fn := range group.Functions {
-			collectFunction(fn, pkg, getImport, out, operands)
+			collectFunction(fn, pkg, prog, out, operands)
 		}
 	}
 }
 
-func collect(op *program.Operand, pkg *program.Package, getImport program.GetImportFunc, out *[]Control, operands map[*program.Operand]edit.Span) {
+func collect(op *program.Operand, pkg *program.Package, prog *program.Program, out *[]Control, operands map[*program.Operand]edit.Span) {
 	if op == nil {
 		return
 	}
 	if op.UiControl != nil {
-		if c, ok := controlFromOperand(op, pkg, getImport, operands); ok {
+		if c, ok := controlFromOperand(op, pkg, prog, operands); ok {
 			duplicate := false
 			for _, existing := range *out {
 				if existing.Kind == c.Kind && existing.Span == c.Span {
@@ -179,19 +180,19 @@ func collect(op *program.Operand, pkg *program.Package, getImport program.GetImp
 			return
 		}
 		for _, arg := range fc.Arguments {
-			collect(arg, pkg, getImport, out, operands)
+			collect(arg, pkg, prog, out, operands)
 		}
 	case *program.Operand_Expression:
 		if v.Expression == nil {
 			return
 		}
 		for _, arg := range v.Expression.Operands {
-			collect(arg, pkg, getImport, out, operands)
+			collect(arg, pkg, prog, out, operands)
 		}
 	}
 }
 
-func controlFromOperand(op *program.Operand, pkg *program.Package, getImport program.GetImportFunc, operands map[*program.Operand]edit.Span) (Control, bool) {
+func controlFromOperand(op *program.Operand, pkg *program.Package, prog *program.Program, operands map[*program.Operand]edit.Span) (Control, bool) {
 	ctrl := op.GetUiControl()
 	if ctrl == nil {
 		return Control{}, false
@@ -211,19 +212,19 @@ func controlFromOperand(op *program.Operand, pkg *program.Package, getImport pro
 		if ctrl.Anchor != nil {
 			if len(ctrl.Anchor.ConstValues) == 3 {
 				anchor = append([]float64(nil), ctrl.Anchor.ConstValues...)
-			} else if v, err := eval.ConstPkg(ctrl.Anchor, pkg, getImport); err == nil && len(v) == 3 {
+			} else if v, err := eval.ConstPkg(ctrl.Anchor, pkg, prog); err == nil && len(v) == 3 {
 				anchor = append([]float64(nil), v...)
 			}
 		}
 	case program.UIControlKind_UI_CONTROL_SPLINE:
-		return splineControl(op, pkg, getImport, operands)
+		return splineControl(op, pkg, prog, operands)
 	default:
 		return Control{}, false
 	}
 	value := op.ConstValues
 	if len(value) == 0 {
 		var err error
-		value, err = eval.ConstPkg(op, pkg, getImport)
+		value, err = eval.ConstPkg(op, pkg, prog)
 		if err != nil {
 			return Control{}, false
 		}
@@ -248,7 +249,7 @@ func controlFromOperand(op *program.Operand, pkg *program.Package, getImport pro
 	}, true
 }
 
-func splineControl(arg *program.Operand, pkg *program.Package, getImport program.GetImportFunc, operands map[*program.Operand]edit.Span) (Control, bool) {
+func splineControl(arg *program.Operand, pkg *program.Package, prog *program.Program, operands map[*program.Operand]edit.Span) (Control, bool) {
 	list := editableOperand(arg, pkg)
 	expr := list.GetExpression()
 	if expr == nil || expr.Operation != program.Operation_COLLECT || len(expr.Operands) < 3 || len(expr.Operands)%2 != 1 {
@@ -261,7 +262,7 @@ func splineControl(arg *program.Operand, pkg *program.Package, getImport program
 		if elem == nil || elem.GetUiControl().GetKind() != program.UIControlKind_UI_CONTROL_TRANSFORM {
 			return Control{}, false
 		}
-		child, ok := controlFromOperand(elem, pkg, getImport, childOperands)
+		child, ok := controlFromOperand(elem, pkg, prog, childOperands)
 		if !ok {
 			return Control{}, false
 		}

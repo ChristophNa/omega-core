@@ -19,7 +19,7 @@ func TestExtractWithOperandsIncludesControlCopies(t *testing.T) {
 	// Inlining copies operand identities while retaining source spans.
 	file := assembled.Program.Primary.Files[0]
 	file.Returns = append(file.Returns, program.CloneOperand(file.Returns[0]))
-	controls, operands := ui.ExtractWithOperands(assembled.Program.Primary, assembled.Program.GetImport)
+	controls, operands := ui.ExtractWithOperands(assembled.Program)
 	if len(controls) != 1 || len(controls[0].Params) != 3 {
 		t.Fatalf("expected one editable point: %+v", controls)
 	}

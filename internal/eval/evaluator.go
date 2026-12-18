@@ -1,8 +1,6 @@
 package eval
 
 import (
-	"fmt"
-
 	"github.com/Gradient-Control-Laboratories/omega-core/internal/scope"
 	"github.com/Gradient-Control-Laboratories/omega-core/program"
 )
@@ -18,7 +16,7 @@ import (
 // passes, like inlining, that rewrite operands without changing their values.
 type Evaluator struct {
 	progScope *scope.ProgScope
-	getImport program.GetImportFunc
+	prog      *program.Program
 	checker   ParameterChecker
 	cache     map[*program.Operand]value
 }
@@ -28,19 +26,9 @@ type Evaluator struct {
 func NewEvaluator(prog *program.Program, progScope *scope.ProgScope, checker ParameterChecker) *Evaluator {
 	return &Evaluator{
 		progScope: progScope,
-		getImport: func(path string) (*program.Package, error) {
-			if prog.Primary != nil && prog.Primary.Path == path {
-				return prog.Primary, nil
-			}
-			for _, dep := range prog.Dependencies {
-				if dep.Path == path {
-					return dep, nil
-				}
-			}
-			return nil, fmt.Errorf("package %q not found in program dependencies", path)
-		},
-		checker: checker,
-		cache:   make(map[*program.Operand]value),
+		prog:      prog,
+		checker:   checker,
+		cache:     make(map[*program.Operand]value),
 	}
 }
 
@@ -57,7 +45,7 @@ func (e *Evaluator) Scalar(op *program.Operand, pkgScope *scope.PkgScope) (float
 	ctx := &constCtx{
 		progScope:  e.progScope,
 		cur:        pkgScope,
-		getImport:  e.getImport,
+		prog:       e.prog,
 		evaluating: make(map[evalKey]bool),
 		calls:      make(map[callKey]bool),
 		cache:      e.cache,

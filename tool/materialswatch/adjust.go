@@ -336,7 +336,7 @@ func (b *builder) constant(arg *program.Operand, kind string) ([]float64, bool) 
 	if arg.Start == nil || arg.End == nil {
 		return nil, false
 	}
-	values, err := eval.ConstPkg(arg, b.pkg, stdImport)
+	values, err := eval.ConstPkg(arg, b.pkg, stdProgram(b.pkg))
 	if err != nil {
 		return nil, false
 	}
@@ -352,11 +352,11 @@ func (b *builder) constant(arg *program.Operand, kind string) ([]float64, bool) 
 }
 
 func (b *builder) rangeBounds(p *program.Parameter) (float64, float64, error) {
-	lo, err := eval.ConstPkg(p.Range.Min, b.pkg, stdImport)
+	lo, err := eval.ConstPkg(p.Range.Min, b.pkg, stdProgram(b.pkg))
 	if err != nil || len(lo) != 1 {
 		return 0, 0, fmt.Errorf("range min is not a constant")
 	}
-	hi, err := eval.ConstPkg(p.Range.Max, b.pkg, stdImport)
+	hi, err := eval.ConstPkg(p.Range.Max, b.pkg, stdProgram(b.pkg))
 	if err != nil || len(hi) != 1 {
 		return 0, 0, fmt.Errorf("range max is not a constant")
 	}
@@ -512,11 +512,40 @@ func appendUnique(list []string, s string) []string {
 	return append(list, s)
 }
 
-// stdImport resolves an import path to its embedded package, for the constant
-// evaluator.
-func stdImport(importPath string) (*program.Package, error) {
-	if pkg := program.GetStdPackage(importPath); pkg != nil {
-		return pkg, nil
+// stdProgram builds a self-contained Program containing root and all embedded
+// stdlib packages transitively imported by root (plus "builtin").
+func stdProgram(root *program.Package) *program.Program {
+	prog := &program.Program{Primary: root}
+	seen := map[string]bool{}
+	var walk func(pkg *program.Package)
+	walk = func(pkg *program.Package) {
+		if pkg == nil {
+			return
+		}
+		for _, f := range pkg.Files {
+			if f == nil {
+				continue
+			}
+			for _, imp := range f.Imports {
+				if imp == nil || seen[imp.Path] {
+					continue
+				}
+				seen[imp.Path] = true
+				if dep := program.GetStdPackage(imp.Path); dep != nil {
+					dep.Path = imp.Path
+					prog.Dependencies = append(prog.Dependencies, dep)
+					walk(dep)
+				}
+			}
+		}
 	}
-	return nil, fmt.Errorf("package %q is not embedded", importPath)
+	walk(root)
+	if !seen["builtin"] {
+		if dep := program.GetStdPackage("builtin"); dep != nil {
+			dep.Path = "builtin"
+			prog.Dependencies = append(prog.Dependencies, dep)
+			walk(dep)
+		}
+	}
+	return prog
 }

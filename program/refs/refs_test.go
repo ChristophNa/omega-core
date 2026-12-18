@@ -229,17 +229,16 @@ func TestCollectWithImports(t *testing.T) {
 			},
 		},
 	}
-	getImport := func(path string) (*program.Package, error) {
-		if path == "lib" {
-			return lib, nil
-		}
-		return nil, nil
+	lib.Path = "lib"
+	prog := &program.Program{
+		Primary:      primary,
+		Dependencies: []*program.Package{lib},
 	}
 
 	if got := CollectMeshReferences(primary); len(got) != 0 {
 		t.Fatalf("without imports: got %v, want none", got)
 	}
-	got := CollectMeshReferencesWithImports(primary, getImport)
+	got := CollectMeshReferencesWithImports(prog)
 	want := []MeshReference{{Index: 2, IsSdf: true, IsVdb: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("with imports: got %v, want %v", got, want)
@@ -276,16 +275,13 @@ func TestCollectWithImportsCycle(t *testing.T) {
 			},
 		},
 	}
-	getImport := func(path string) (*program.Package, error) {
-		switch path {
-		case "a":
-			return a, nil
-		case "b":
-			return b, nil
-		}
-		return nil, nil
+	a.Path = "a"
+	b.Path = "b"
+	prog := &program.Program{
+		Primary:      a,
+		Dependencies: []*program.Package{a, b},
 	}
-	got := CollectMeshReferencesWithImports(a, getImport)
+	got := CollectMeshReferencesWithImports(prog)
 	want := []MeshReference{{Index: 1, IsSdf: true, IsVdb: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)

@@ -70,14 +70,14 @@ var vSpec = fieldSpec{
 // combiner blends, and there the two faces' coordinates are kept orthogonal by
 // how the primitives choose them, so the average stays a rotation rather than
 // collapsing.
-func UFields(pkg *program.Package, getImport program.GetImportFunc) ([]*program.Operand, error) {
-	return propertyFields(pkg, getImport, uSpec)
+func UFields(pkg *program.Package, prog *program.Program) ([]*program.Operand, error) {
+	return propertyFields(pkg, prog, uSpec)
 }
 
 // VFields is UFields for the v coordinate, resolved independently: a shape may
 // carry either, both or neither.
-func VFields(pkg *program.Package, getImport program.GetImportFunc) ([]*program.Operand, error) {
-	return propertyFields(pkg, getImport, vSpec)
+func VFields(pkg *program.Package, prog *program.Program) ([]*program.Operand, error) {
+	return propertyFields(pkg, prog, vSpec)
 }
 
 // frames expands the frame reads .u and .v (SURFACEU, SURFACEV): name.u is the
@@ -98,14 +98,14 @@ func VFields(pkg *program.Package, getImport program.GetImportFunc) ([]*program.
 // would answer for the binding surface while asking for the other one.
 // bar.u.second is refused: a frame coordinate has no second-closest surface.
 type frames struct {
-	pkg       *program.Package
-	getImport program.GetImportFunc
-	sec       *second   // expands a .second in a read's target
-	u, v      *resolver // built on first read
+	pkg  *program.Package
+	prog *program.Program
+	sec  *second   // expands a .second in a read's target
+	u, v *resolver // built on first read
 }
 
-func newFrames(pkg *program.Package, getImport program.GetImportFunc, sec *second) *frames {
-	return &frames{pkg: pkg, getImport: getImport, sec: sec}
+func newFrames(pkg *program.Package, prog *program.Program, sec *second) *frames {
+	return &frames{pkg: pkg, prog: prog, sec: sec}
 }
 
 // expand returns the expansion of a frame read: operation is SURFACEU or
@@ -140,12 +140,12 @@ func (f *frames) expand(operation program.Operation, operands []*program.Operand
 func (f *frames) resolverFor(operation program.Operation, spec fieldSpec) *resolver {
 	if operation == program.Operation_SURFACEV {
 		if f.v == nil {
-			f.v = newResolver(f.pkg, f.getImport, spec)
+			f.v = newResolver(f.pkg, f.prog, spec)
 		}
 		return f.v
 	}
 	if f.u == nil {
-		f.u = newResolver(f.pkg, f.getImport, spec)
+		f.u = newResolver(f.pkg, f.prog, spec)
 	}
 	return f.u
 }

@@ -11,17 +11,17 @@ import (
 // its own material, which only works if a destructured library call resolves.
 //
 //	lib: pair() { return length(p) - 1, length(p - [3, 0, 0]) - 1; }
-func pairLibrary() program.GetImportFunc {
+func pairLibrary() *program.Program {
 	pair := &program.Function{Returns: []*program.Operand{
 		sphereSDF(0, 0, 0, 1),
 		sphereSDF(3, 0, 0, 1),
 	}}
-	lib := &program.Package{Files: []*program.PackageFile{{
+	lib := &program.Package{Path: "lib", Files: []*program.PackageFile{{
 		FnTypes: []*program.FnType{
 			{Name: "pair", Groups: []*program.FnGroup{{ParamCount: 0, Functions: []*program.Function{pair}}}},
 		},
 	}}}
-	return func(path string) (*program.Package, error) { return lib, nil }
+	return &program.Program{Dependencies: []*program.Package{lib}}
 }
 
 // libCall is the qualified call lib.name(args...).
@@ -180,7 +180,7 @@ func TestColorOneBadUnitKeepsTheRest(t *testing.T) {
 // library call — it differentiates through the body — so it destructures one by
 // inlining the imported function and taking the name's own return.
 func TestDerivDestructuredLibraryMultiReturn(t *testing.T) {
-	getImport := pairLibrary()
+	prog := pairLibrary()
 	callPair := libCall("pair")
 	pkg := &program.Package{Files: []*program.PackageFile{{
 		Imports:     []*program.Import{{Path: "lib"}},
@@ -193,7 +193,7 @@ func TestDerivDestructuredLibraryMultiReturn(t *testing.T) {
 			"b": {value: callPair, index: 1},
 		},
 		funcs:   map[string][]*program.Function{},
-		imports: collectImportNamespaces(pkg, getImport),
+		imports: collectImportNamespaces(pkg, prog),
 	}
 	db, err := d.gradient(ref("b"))
 	if err != nil {
@@ -216,13 +216,13 @@ func TestDestructuredLibraryTailForwarded(t *testing.T) {
 		sphereSDF(3, 0, 0, 1),
 	}}
 	wrappedPair := &program.Function{Returns: []*program.Operand{call("pair")}}
-	lib := &program.Package{Files: []*program.PackageFile{{
+	lib := &program.Package{Path: "lib", Files: []*program.PackageFile{{
 		FnTypes: []*program.FnType{
 			{Name: "pair", Groups: []*program.FnGroup{{ParamCount: 0, Functions: []*program.Function{pair}}}},
 			{Name: "wrappedPair", Groups: []*program.FnGroup{{ParamCount: 0, Functions: []*program.Function{wrappedPair}}}},
 		},
 	}}}
-	getImport := func(path string) (*program.Package, error) { return lib, nil }
+	prog := &program.Program{Dependencies: []*program.Package{lib}}
 
 	// 1. derivDomain: gradient through lib.wrappedPair() slot 1.
 	callWrapped := libCall("wrappedPair")
@@ -237,7 +237,7 @@ func TestDestructuredLibraryTailForwarded(t *testing.T) {
 			"b": {value: callWrapped, index: 1},
 		},
 		funcs:   map[string][]*program.Function{},
-		imports: collectImportNamespaces(derivPkg, getImport),
+		imports: collectImportNamespaces(derivPkg, prog),
 	}
 	db, err := d.gradient(ref("b"))
 	if err != nil {
@@ -261,7 +261,7 @@ func TestDestructuredLibraryTailForwarded(t *testing.T) {
 		},
 		Returns: []*program.Operand{bin(program.Operation_MIN, ref("a"), ref("b"))},
 	}}}
-	fields, err := ColorFields(colorPkg, getImport)
+	fields, err := ColorFields(colorPkg, prog)
 	if err != nil {
 		t.Fatalf("ColorFields via localWrap: %v", err)
 	}

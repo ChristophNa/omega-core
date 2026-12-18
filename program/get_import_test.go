@@ -21,35 +21,36 @@ func TestGetImportAndGetStdPackage_Standalone(t *testing.T) {
 		t.Errorf("expected depPkg pointer, got %v", pkg)
 	}
 
-	// 2. Embedded standard library package resolves standalone without importing parser.
-	vecShared, err := prog.GetImport("vector")
-	if err != nil {
-		t.Fatalf("unexpected error resolving stdlib \"vector\": %v", err)
+	// 2. GetImport does not fall back globally to stdlib packages absent from Dependencies.
+	if _, err := prog.GetImport("vector"); err == nil {
+		t.Fatal("expected error resolving \"vector\" when not present in Dependencies, got nil")
 	}
-	if vecShared == nil || len(vecShared.Files) == 0 {
-		t.Fatalf("expected populated \"vector\" Package, got %v", vecShared)
-	}
-	snapshot := proto.Clone(vecShared).(*Package)
 
 	// 3. GetStdPackage returns independent clones so caller mutations never leak.
 	clone1 := GetStdPackage("vector")
-	if clone1 == nil {
-		t.Fatal("GetStdPackage(\"vector\") returned nil")
+	if clone1 == nil || len(clone1.Files) == 0 {
+		t.Fatalf("GetStdPackage(\"vector\") returned %v", clone1)
 	}
-	if clone1 == vecShared {
-		t.Fatal("GetStdPackage(\"vector\") returned the shared canonical pointer instead of a clone")
-	}
+	snapshot := proto.Clone(clone1).(*Package)
 	clone1.Files = nil
 
 	clone2 := GetStdPackage("vector")
 	if !proto.Equal(clone2, snapshot) {
 		t.Fatal("mutating first GetStdPackage clone affected subsequent GetStdPackage call")
 	}
-	if !proto.Equal(vecShared, snapshot) {
-		t.Fatal("mutating GetStdPackage clone affected shared GetImport Package")
+
+	// 4. Adding a stdlib package to Dependencies makes it resolvable via GetImport.
+	clone2.Path = "vector"
+	prog.Dependencies = append(prog.Dependencies, clone2)
+	gotVec, err := prog.GetImport("vector")
+	if err != nil {
+		t.Fatalf("unexpected error resolving \"vector\" after adding to Dependencies: %v", err)
+	}
+	if gotVec != clone2 {
+		t.Errorf("expected clone2 pointer, got %v", gotVec)
 	}
 
-	// 4. Unknown package returns nil / error.
+	// 5. Unknown package returns nil / error.
 	if got := GetStdPackage("missing"); got != nil {
 		t.Errorf("GetStdPackage(\"missing\") = %v, want nil", got)
 	}

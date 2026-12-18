@@ -32,11 +32,11 @@ func LowerReturnProperties(prog *program.Program) error {
 	if err := lowerToleranceReturns(prog); err != nil {
 		return err
 	}
-	colorFields, err := layeredPropertyFields(prog.Primary, prog.GetImport, colorSpec, lay)
+	colorFields, err := layeredPropertyFields(prog.Primary, prog, colorSpec, lay)
 	if err != nil {
 		return fmt.Errorf("lower color returns: %w", err)
 	}
-	matFields, err := layeredPropertyFields(prog.Primary, prog.GetImport, materialSpec, lay)
+	matFields, err := layeredPropertyFields(prog.Primary, prog, materialSpec, lay)
 	if err != nil {
 		return fmt.Errorf("lower material returns: %w", err)
 	}
@@ -63,7 +63,7 @@ func expandReturnDerivs(prog *program.Program, ops []*program.Operand) error {
 		return nil
 	}
 	pkg := prog.Primary
-	exp := &expansion{getImport: prog.GetImport, deps: prog.Dependencies, scopes: map[*program.Package]*pkgScope{}}
+	exp := &expansion{prog: prog, deps: prog.Dependencies, scopes: map[*program.Package]*pkgScope{}}
 	s := exp.scopeFor(pkg)
 	d := &derivative{decls: s.decls, multiDecls: s.multiDecls, funcs: s.funcsList, imports: s.imports, own: ownFunctionNames(pkg)}
 	// Shared as ExpandShared shares: an expansion's nodes reached more than
@@ -169,7 +169,7 @@ func LowerColorReturns(prog *program.Program) error {
 	if len(prog.Primary.Files) == 0 {
 		return nil
 	}
-	colorFields, err := ColorFields(prog.Primary, prog.GetImport)
+	colorFields, err := ColorFields(prog.Primary, prog)
 	if err != nil {
 		return fmt.Errorf("lower color returns: %w", err)
 	}
@@ -187,7 +187,7 @@ func LowerMaterialReturns(prog *program.Program) error {
 	if len(prog.Primary.Files) == 0 {
 		return nil
 	}
-	matFields, err := MaterialFields(prog.Primary, prog.GetImport)
+	matFields, err := MaterialFields(prog.Primary, prog)
 	if err != nil {
 		return fmt.Errorf("lower material returns: %w", err)
 	}
@@ -215,7 +215,7 @@ func shareFields(prog *program.Program, fieldLists ...[]*program.Operand) {
 				continue
 			}
 			if names == nil {
-				exp := &expansion{getImport: prog.GetImport, deps: prog.Dependencies, scopes: map[*program.Package]*pkgScope{}}
+				exp := &expansion{prog: prog, deps: prog.Dependencies, scopes: map[*program.Package]*pkgScope{}}
 				names = exp.scopeFor(pkg).names
 			}
 			root, locals := sharedLocals(field, names)

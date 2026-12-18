@@ -20,12 +20,12 @@ return dep.identity(frame);`
 	if err != nil {
 		t.Fatal(err)
 	}
-	controls := ui.Extract(prog.Primary, prog.GetImport)
+	controls := ui.Extract(prog)
 	if len(controls) != 1 || len(controls[0].Params) != 16 {
 		t.Fatalf("the caller's editable transform must survive import inlining: %+v", controls)
 	}
 	want := []float64{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1}
-	got, err := eval.ConstPkg(prog.Primary.Files[0].Returns[0], prog.Primary, prog.GetImport)
+	got, err := eval.ConstPkg(prog.Primary.Files[0].Returns[0], prog.Primary, prog)
 	if err != nil {
 		t.Fatal(err)
 	}
