@@ -25,7 +25,7 @@ return length(vector.multiplyPoint(path[2], p) - center) - radius;`
 	for _, control := range slider.Extract(source, assembled.Program.Primary) {
 		names = append(names, control.ParamName)
 	}
-	for _, control := range ui.Extract(assembled.Program.Primary, assembled.Program.GetImport) {
+	for _, control := range ui.Extract(assembled.Program) {
 		for _, param := range control.Params {
 			names = append(names, param.ParamName)
 		}
@@ -76,7 +76,7 @@ func TestUIParametersDoNotCaptureInlinedControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controls := ui.Extract(assembled.Program.Primary, assembled.Program.GetImport)
+	controls := ui.Extract(assembled.Program)
 	if len(controls) != 1 || len(controls[0].Params) != 3 {
 		t.Fatalf("expected only the primary point: %+v", controls)
 	}
@@ -104,7 +104,7 @@ return meshDifference(mesh(importId, xf), cavity);`
 	for _, control := range slider.Extract(src, assembled.Program.Primary) {
 		names = append(names, control.ParamName)
 	}
-	for _, control := range ui.Extract(assembled.Program.Primary, assembled.Program.GetImport) {
+	for _, control := range ui.Extract(assembled.Program) {
 		for _, param := range control.Params {
 			names = append(names, param.ParamName)
 		}

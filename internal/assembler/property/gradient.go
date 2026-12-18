@@ -38,10 +38,10 @@ func LowerGradientReturns(prog *program.Program) ([]GradientNote, error) {
 	}
 
 	exp := &expansion{
-		getImport: prog.GetImport,
-		share:     true,
-		deps:      prog.Dependencies,
-		scopes:    map[*program.Package]*pkgScope{},
+		prog:   prog,
+		share:  true,
+		deps:   prog.Dependencies,
+		scopes: map[*program.Package]*pkgScope{},
 	}
 	s := exp.scopeFor(pkg)
 	names := &shareNames{taken: func(name string) bool {

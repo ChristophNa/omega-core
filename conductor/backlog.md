@@ -598,13 +598,6 @@ defined in [README.md](../README.md):
     fixtures, emit compiler deprecation warnings in `parser/internal/parser2/legacy_scene.go` when
     legacy comments are parsed, and subsequently delete `legacy_scene.go`.
 
-- [ ] **S7. Make `program.Program` Self-Contained & Remove `program.GetImportFunc` / Global Fallback**
-  - Ensure `internal/collect`, `internal/link`, and lowering passes populate `prog.Dependencies`
-    with every referenced standard library package (updating synthetic `Program` structs in unit
-    tests), remove the global `stdPackage(path)` fallback in `program/get_import.go` (resolving
-    its `"Remove this when possible"` `TODO`), and remove `program.GetImportFunc` once callers
-    resolve imports directly from `prog.Dependencies`.
-
 - [ ] **S10. Replace WGSL Backend Regexes, `NumericOp.Codegen` & Post-Unrolling Fallbacks**
   - Replace regex type-name and identifier parsing (`arrayTypeRE`, `matrixTypeRE`,
     `detailValueNameRE`, `simpleValueNameRE`, and `backend/wgsl/host.go` `sdShapeSig`/`var<private>`)
@@ -760,11 +753,6 @@ defined in [README.md](../README.md):
   - Add an invariant check asserting that `program.Dependencies` are sorted topologically according
     to the program specification (dependencies before dependents), alongside cyclic-reference
     detection.
-
-- [ ] **S30. Eliminate Hardcoded System Library Names & Tighten Auto-Import Resolution**
-  - Audit `program/auto_import.go` and assembler import resolution so system library names are
-    discovered from `stdlib` metadata rather than hardcoded, and auto-import only triggers when a
-    reference cannot be resolved to anything else.
 
 - [ ] **S32. Add Sync Test Between Python Wheel API & Go `omega-core` API (`omega-core#223`)**
   - Add an automated test verifying that `python/omega-core` exposes and stays in sync with the
@@ -1070,3 +1058,17 @@ item IDs and historical measurements.
     `program.Operand.uiControl`, removed synthetic `ui*` lowering, added `gsl fix -uicontrol`,
     updated `examples/viewer/panels/mesh-import.js`, and retired direct `ui*` calls with a parse
     error suggesting `@...` and `gsl fix`.
+
+- [x] **S30. Eliminate Hardcoded System Library Names & Tighten Auto-Import Resolution**
+  - Updated `program.UpdateImports` to respect explicit import prefixes, package declarations,
+    function parameters, local variables, nested functions, and explicit dot-imports; updated
+    `internal/link` to reject bare undefined stdlib prefixes and convert swizzle accesses on
+    shadowing variables; gated `internal/types` lazy package lookup on `gsllibs.PathForPrefix`;
+    and replaced `gsllibs.All()` in `eval.isAutoImportable` with O(1) `gsllibs.PathForPrefix`.
+
+- [x] **S7. Make `program.Program` Self-Contained & Remove `program.GetImportFunc` / Global Fallback**
+  - Removed the global `stdPackage(path)` fallback from `(*program.Program).GetImport` and deleted
+    `program.GetImportFunc`, updating `program/refs`, `assembler/*`, `internal/eval`,
+    `internal/meshfold`, `internal/assembler/{property,propval,warpfold}`, `backend/wgsl`,
+    `tool/materialswatch`, and synthetic test fixtures to resolve imports directly from
+    `prog.Dependencies`.

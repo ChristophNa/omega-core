@@ -15,7 +15,7 @@ func extract(t *testing.T, src string) []ui.Control {
 	t.Helper()
 	res, err := assembler.Assemble([]string{src}, assembler.SourceManager(&source.MockManager{}))
 	assert.NoError(t, err)
-	return ui.Extract(res.Program.Primary, nil)
+	return ui.Extract(res.Program)
 }
 
 func textAt(src string, span edit.Span) string {

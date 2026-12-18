@@ -9,10 +9,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// GetImportFunc resolves an import path to its package. It mirrors
-// build.GetImportFunc without taking a dependency on the build package.
-type GetImportFunc func(path string) (*Package, error)
-
 // stdLoaders builds a read-only map of per-package sync.OnceValue unmarshalers
 // on first lookup.
 //
@@ -21,10 +17,11 @@ type GetImportFunc func(path string) (*Package, error)
 //   - Only the specific standard library packages actually referenced by a
 //     compilation or test are unmarshaled, and each is unmarshaled at most once
 //     per process without lock contention on subsequent lookups.
-//   - (*Program).GetImport returns the shared read-only *Package directly,
-//     whereas GetStdPackage (used by parser.ParsePackage and CachingParser)
-//     hands out a proto.Clone copy because callers rewrite returned Package
-//     ASTs in place.
+//   - GetStdPackage (used by parser.ParsePackage, CachingParser, and link
+//     declaration reloads) hands out a proto.Clone copy because callers rewrite
+//     returned Package ASTs in place.
+//   - (*Program).GetImport resolves imports strictly from prog.Dependencies
+//     without any global stdlib fallback.
 var stdLoaders = sync.OnceValue(func() map[string]func() *Package {
 	pkgs := stdpkg.StdLibRegistry.All()
 	loaders := make(map[string]func() *Package, len(pkgs))
@@ -71,12 +68,6 @@ func (prog *Program) GetImport(path string) (*Package, error) {
 				return dep, nil
 			}
 		}
-	}
-	// TODO: Remove this when possible. Ideally a program is complete and contains
-	// all referenced packages including system and auto-imported packages so no
-	// external lookups should be necessary.
-	if stdPkg := stdPackage(path); stdPkg != nil {
-		return stdPkg, nil
 	}
 	return nil, fmt.Errorf("package %q not found in dependencies", path)
 }

@@ -346,7 +346,7 @@ func assembleWithOptions(primarySources []string, srcMgr source.Manager, o *opti
 				if _, err = eval.Fold(prog, newAssemblerParamChecker(prog.Primary)); err != nil {
 					return nil, err
 				}
-				_, slotResolver = meshslots.Assign(prog.Primary, prog.GetImport)
+				_, slotResolver = meshslots.Assign(prog)
 			} else if len(importSlots) > 0 {
 				slotResolver = func(pkgPath, kind, path string) (int, bool) {
 					for _, imp := range importSlots {
@@ -358,7 +358,7 @@ func assembleWithOptions(primarySources []string, srcMgr source.Manager, o *opti
 				}
 			}
 			evalConst := func(op *program.Operand, pkg *program.Package, pkgPath string) ([]float64, error) {
-				return eval.ConstPkgSlotsAt(op, pkg, pkgPath, prog.GetImport, slotResolver)
+				return eval.ConstPkgSlotsAt(op, pkg, pkgPath, prog, slotResolver)
 			}
 			if err = internaltopofold.FoldProgram(prog, importSlots, o.geometryResolver, evalConst); err != nil {
 				return nil, err
@@ -450,7 +450,7 @@ func assembleWithOptions(primarySources []string, srcMgr source.Manager, o *opti
 	if o.extractUI {
 		sourceText := strings.Join(primarySources, "\n")
 		result.Sliders = slider.Extract(sourceText, prog.Primary)
-		result.UIControls = ui.Extract(prog.Primary, prog.GetImport)
+		result.UIControls = ui.Extract(prog)
 		result.Scene = prog.Scene()
 		result.Captions = prog.Primary.Captions // an imported package's captions never show
 		result.Duration = prog.Primary.Duration // nor does its duration apply
@@ -765,17 +765,17 @@ func (c *assemblerParamChecker) IsParameter(op *program.Operand) bool {
 // evaluated constant float64 values onto top-level assignments, local function
 // expressions/returns, and call arguments while preserving the original AST
 // structure for template comparisons and bounds extraction.
-func AnalyzePackage(sourceText string, getImport program.GetImportFunc) (*program.Package, error) {
+func AnalyzePackage(sourceText string) (*program.Package, error) {
 	res, err := parser.ParsePackage([]string{sourceText})
 	if err != nil {
 		return nil, err
 	}
 	pkg := res.Package
-	stampPackageConstants(pkg, getImport)
+	stampPackageConstants(pkg)
 	return pkg, nil
 }
 
-func stampPackageConstants(pkg *program.Package, getImport program.GetImportFunc) {
+func stampPackageConstants(pkg *program.Package) {
 	// Invariant: pkg and its parsed AST slices (Files, Assignments, FnTypes, Groups, Functions)
 	// are guaranteed non-nil by parser.ParsePackage in AnalyzePackage.
 	var stampOperand func(op *program.Operand, scope *program.Package)
@@ -786,7 +786,7 @@ func stampPackageConstants(pkg *program.Package, getImport program.GetImportFunc
 			return
 		}
 		if len(op.ConstValues) == 0 {
-			if val, err := eval.ConstPkg(op, scope, getImport); err == nil && len(val) > 0 {
+			if val, err := eval.ConstPkg(op, scope, nil); err == nil && len(val) > 0 {
 				op.ConstValues = val
 			}
 		}

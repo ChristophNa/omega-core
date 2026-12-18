@@ -2,7 +2,6 @@ package eval
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/Gradient-Control-Laboratories/omega-core/internal/scope"
 	"github.com/Gradient-Control-Laboratories/omega-core/program"
@@ -28,18 +27,6 @@ func Fold(prog *program.Program, checker ParameterChecker) (bool, error) {
 		return false, err
 	}
 
-	getImport := func(path string) (*program.Package, error) {
-		if prog.Primary != nil && prog.Primary.Path == path {
-			return prog.Primary, nil
-		}
-		for _, dep := range prog.Dependencies {
-			if dep.Path == path {
-				return dep, nil
-			}
-		}
-		return nil, fmt.Errorf("package %q not found in program dependencies", path)
-	}
-
 	// Helper to find the package scope
 	findPkgScope := func(pkg *program.Package) *scope.PkgScope {
 		if pkg == prog.Primary {
@@ -60,7 +47,7 @@ func Fold(prog *program.Program, checker ParameterChecker) (bool, error) {
 			progScope: progScope,
 			pkgScope:  pkgScope,
 			pkg:       pkg,
-			getImport: getImport,
+			prog:      prog,
 			checker:   checker,
 			cache:     make(map[*program.Operand]value),
 		}
@@ -91,7 +78,7 @@ func Fold(prog *program.Program, checker ParameterChecker) (bool, error) {
 					ctx := &constCtx{
 						progScope:  progScope,
 						cur:        pkgScope,
-						getImport:  getImport,
+						prog:       prog,
 						evaluating: make(map[evalKey]bool),
 						calls:      make(map[callKey]bool),
 						checker:    checker,
@@ -188,7 +175,7 @@ type foldVisitor struct {
 	progScope *scope.ProgScope
 	pkgScope  *scope.PkgScope
 	pkg       *program.Package
-	getImport program.GetImportFunc
+	prog      *program.Program
 	checker   ParameterChecker
 	modified  bool
 	localVals map[string][]float64
@@ -610,7 +597,7 @@ func (v *foldVisitor) evalConst(op *program.Operand) ([]float64, error) {
 	ctx := &constCtx{
 		progScope:  v.progScope,
 		cur:        v.pkgScope,
-		getImport:  v.getImport,
+		prog:       v.prog,
 		evaluating: make(map[evalKey]bool),
 		calls:      make(map[callKey]bool),
 		cache:      v.cache,

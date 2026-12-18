@@ -10,8 +10,20 @@ from `1.0.0` onward).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
 ### Breaking
 
+- **The `program` Go API keeps annotations on what they annotate**: `program.Annotation` and
+  `PackageFile.annotations` are removed. A function's or assignment's `@material`, `@finish` or `@surface` is
+  its `surface` (`program.Surface`), and a function's `@deprecated` message is `Function.deprecated`.
+  `Parameter.kind` and `Parameter.anchor` are replaced by `Parameter.uiControl` (`program.UIControl`), which
+  `Operand.uiControl` also carries. Go code that reads them must move to the new fields (see Changed).
+- **Removed `program.GetImportFunc` in favor of `*program.Program` (`S7`)**: deleted
+  `program.GetImportFunc` from `program/get_import.go` and updated exported Go SDK signatures
+  (`assembler.AnalyzePackage`, `assembler/ui.Extract`, `assembler/ui.ExtractWithOperands`,
+  `assembler/meshslots.Assign`, `program/refs.CollectMeshReferencesWithImports`) and internal
+  compiler passes to resolve imports directly from `*program.Program` / `prog.Dependencies`.
 - **Removed legacy `uiPoint`, `uiTransform`, `uiDirection`, `uiSpline`, and `uiColor` calls**:
   calling these legacy UI wrapper functions directly in GSL source is now a parse error advising
   users to use `@point`, `@transform`, `@direction`, `@spline`, and `@color` annotations or run
@@ -56,6 +68,10 @@ from `1.0.0` onward).
 
 ### Changed
 
+- **Removed global `stdPackage` fallback from `(*program.Program).GetImport` (`S7`)**:
+  `(*program.Program).GetImport` in `program/get_import.go` now resolves imports strictly from
+  `prog.Dependencies` without falling back to embedded stdlib packages, enforcing self-contained
+  `Program` values across compiler passes and unit tests.
 - **Stored `@material`, `@finish`, and `@surface` directly on `program.Function` and `program.Assignment`**:
   added `program.SurfaceKind` (`SURFACE_MATERIAL`, `SURFACE_FINISH`, `SURFACE_PRESET`) and
   `program.Surface` (`start`, `end`, `kind`) on `Function.surface` and `Assignment.surface`,
@@ -91,6 +107,14 @@ from `1.0.0` onward).
 - **`gsl` in the wheel no longer offers `gsl serve`**: where no `serve` program is installed beside `gsl` or on
   PATH, as in the wheel, `gsl --help` leaves `serve` out, and `gsl serve` says that `gsl viewer` opens the viewer
   instead of saying to run `./tool/build-cli.sh`.
+- **Tightened standard library auto-import resolution (`S30`)**: `program.UpdateImports` now
+  respects explicit import prefixes, package-level declarations, function parameters, local
+  variables, and nested functions so stdlib packages are not auto-imported when an identifier
+  already resolves locally, and defers auto-import on files with explicit non-`builtin`
+  dot-imports to `internal/link` (which now also converts swizzle accesses on dot-imported or
+  forward-referenced variables and rejects bare undefined stdlib prefixes). Also restricted
+  `internal/types` lazy package lookups to `stdlib` prefixes and replaced `gsllibs.All()` file
+  loading in `eval.isAutoImportable` with an O(1) `gsllibs.PathForPrefix` lookup.
 - **Colour and material fields that grew exponentially when compiled**: an uncoloured `ellipsoid`
   unioned with two or more coloured (or material) shapes took the assembler past 2 GB in about a
   second. The union's field is differentiated through `quadricDistance`'s chained Newton steps,
@@ -1423,7 +1447,8 @@ describes one by name.
 - Initial standalone release of `omega-core` (GSL parser, assembler, standard library, evaluator,
   backends, CLI tools, and `omega-core` Python wheel).
 
-[Unreleased]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Gradient-Control-Laboratories/omega-core/compare/v0.1.1...v0.1.2

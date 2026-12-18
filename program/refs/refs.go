@@ -35,25 +35,28 @@ type MeshReference struct {
 // given package is walked; use CollectMeshReferencesWithImports when a mesh
 // builtin may be called from an imported library.
 func CollectMeshReferences(m *program.Package) []MeshReference {
-	return CollectMeshReferencesWithImports(m, nil)
-}
-
-// CollectMeshReferencesWithImports is like CollectMeshReferences but also
-// walks the packages reachable through `import`, so a mesh builtin called
-// inside an imported library (e.g. vdbSdf(0) in a library function the
-// program uses) is still collected. getImport resolves an import path to its
-// package; if it is nil — or returns nil/error for a path — imports are
-// skipped, making this identical to CollectMeshReferences.
-func CollectMeshReferencesWithImports(m *program.Package, getImport program.GetImportFunc) []MeshReference {
 	if m == nil {
 		return nil
 	}
 	w := &walker{seen: make(map[MeshReference]bool)}
-	w.walkPackage(m, getImport, make(map[string]bool))
+	w.walkPackage(m, nil, make(map[string]bool))
 	return w.collect()
 }
 
-func (w *walker) walkPackage(m *program.Package, getImport program.GetImportFunc, visited map[string]bool) {
+// CollectMeshReferencesWithImports is like CollectMeshReferences but also
+// walks the packages reachable through `import` in prog.Dependencies, so a
+// mesh builtin called inside an imported library (e.g. vdbSdf(0) in a library
+// function the program uses) is still collected.
+func CollectMeshReferencesWithImports(prog *program.Program) []MeshReference {
+	if prog == nil || prog.Primary == nil {
+		return nil
+	}
+	w := &walker{seen: make(map[MeshReference]bool)}
+	w.walkPackage(prog.Primary, prog, make(map[string]bool))
+	return w.collect()
+}
+
+func (w *walker) walkPackage(m *program.Package, prog *program.Program, visited map[string]bool) {
 	if m == nil {
 		return
 	}
@@ -85,7 +88,7 @@ func (w *walker) walkPackage(m *program.Package, getImport program.GetImportFunc
 		for _, r := range f.ToleranceReturns {
 			w.operand(r)
 		}
-		if getImport == nil {
+		if prog == nil {
 			continue
 		}
 		for _, imp := range f.Imports {
@@ -93,11 +96,11 @@ func (w *walker) walkPackage(m *program.Package, getImport program.GetImportFunc
 				continue
 			}
 			visited[imp.Path] = true
-			pkg, err := getImport(imp.Path)
+			pkg, err := prog.GetImport(imp.Path)
 			if err != nil || pkg == nil {
 				continue
 			}
-			w.walkPackage(pkg, getImport, visited)
+			w.walkPackage(pkg, prog, visited)
 		}
 	}
 }

@@ -261,6 +261,18 @@ func TestAutoImportMissingDependencyReportsPkgNotFound(t *testing.T) {
 		"expected package not found error when auto-imported stdlib package is absent from Manager, got: %v", err)
 }
 
+func TestLinkRejectsBareUndefinedStdlibPrefix(t *testing.T) {
+	mgr := internalsource.NewStdLibManager()
+	prog, diags, err := collect.Program([]string{"return color;"}, mgr, parser.ParsePackage)
+	assert.NoError(t, err)
+	assert.Empty(t, diags)
+
+	_, err = link.ReferencesAndDiagnostics(prog, mgr, parser.ParsePackage)
+	assert.Error(t, err)
+	assert.True(t, strings.Contains(err.Error(), "undefined"),
+		"expected undefined identifier error for bare stdlib prefix, got: %v", err)
+}
+
 func BenchmarkFastExitSingleOrZeroDotImports(b *testing.B) {
 	src := `
 x = 1.0;
