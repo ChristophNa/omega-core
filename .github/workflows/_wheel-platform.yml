@@ -12,8 +12,10 @@ name: Wheel Platform (Reusable)
 #   capacity timeouts).
 # - Windows (x86_64) builds with MinGW-w64 and Rust's GNU target, since cgo links only GNU-ABI archives, in Git
 #   Bash, and runs separate test jobs on a plain Windows runner (inputs.test_matrix).
-# - musl Linux builds inside the musllinux_1_2 container, then tests on plain Ubuntu runners inside Alpine's
-#   python:<version>-alpine image (inputs.test_alpine), since pip on glibc does not install a musllinux wheel.
+# - musl Linux builds via `docker run` inside the musllinux_1_2 container (inputs.docker_container) on plain
+#   Ubuntu runners — avoiding job-level Alpine containers because GitHub Actions only supports JavaScript
+#   actions in Alpine containers on x64, not ARM64 — then tests inside Alpine's python:<version>-alpine
+#   image (inputs.test_alpine), since pip on glibc does not install a musllinux wheel.
 
 on:
   workflow_call:
@@ -28,6 +30,14 @@ on:
         type: string
       container:
         description: Optional container image for the build job (manylinux on Linux, empty on macOS).
+        required: false
+        default: ""
+        type: string
+      docker_container:
+        description: >-
+          Optional container image to run tool/build-wheel.sh inside via docker run on the host runner
+          rather than as a job-level container (used for musllinux/Alpine, where GitHub Actions does not
+          support JavaScript actions on ARM64 Linux runners).
         required: false
         default: ""
         type: string
@@ -91,7 +101,7 @@ jobs:
       - name: Trust the checkout (the wheel's manifest names its commit)
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-python@v7
-        if: ${{ inputs.container == '' }}
+        if: ${{ inputs.container == '' && inputs.docker_container == '' }}
         with:
           python-version: "3.12"
       # cgo links only GNU-ABI archives, so Windows builds everything with MinGW-w64: its compilers and CMake and
@@ -133,6 +143,7 @@ jobs:
           restore-keys: |
             go-build-wheel-${{ inputs.tag }}-${{ hashFiles('go.sum') }}-
       - name: Rust and CMake
+        if: ${{ inputs.docker_container == '' }}
         run: |
           command -v cargo || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           command -v cmake || python3 -m pip install cmake
@@ -176,7 +187,42 @@ jobs:
           key: static-${{ inputs.tag }}-${{ hashFiles('**/Cargo.lock') }}-${{ steps.submodules.outputs.hash }}
           restore-keys: static-${{ inputs.tag }}-${{ hashFiles('**/Cargo.lock') }}-
       - name: Build the programs and the wheel
+        if: ${{ inputs.docker_container == '' }}
         run: tool/build-wheel.sh
+      - name: Build the programs and the wheel (in container)
+        if: ${{ inputs.docker_container != '' }}
+        env:
+          DOCKER_IMAGE: ${{ inputs.docker_container }}
+        run: |
+          goroot="$(go env GOROOT)"
+          gomodcache="$(go env GOMODCACHE)"
+          mkdir -p "$HOME/.cache/go-build" "$gomodcache" "$HOME/.cargo/registry" "$HOME/.cargo/git"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/w" \
+            -w /w \
+            -v "$goroot:/opt/go:ro" \
+            -v "$RUNNER_TEMP/protoc:/opt/protoc:ro" \
+            -v "$HOME/.cache/go-build:/root/.cache/go-build" \
+            -v "$gomodcache:/root/go/pkg/mod" \
+            -v "$HOME/.cargo/registry:/root/.cargo/registry" \
+            -v "$HOME/.cargo/git:/root/.cargo/git" \
+            -e OMEGA_CORE_TAG \
+            -e PROTOC=/opt/protoc/bin/protoc \
+            -e GOCACHE=/root/.cache/go-build \
+            -e GOMODCACHE=/root/go/pkg/mod \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            "$DOCKER_IMAGE" \
+            bash -euo pipefail -c '
+              trap '\''chown -R "$HOST_UID:$HOST_GID" /w/target /w/dist /root/.cache/go-build /root/go/pkg/mod /root/.cargo/registry /root/.cargo/git 2>/dev/null || true'\'' EXIT
+              export PATH="/opt/python/cp312-cp312/bin:/opt/go/bin:/root/.cargo/bin:$PATH"
+              git config --global --add safe.directory "*"
+              command -v cargo || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+              command -v cmake || python3 -m pip install --root-user-action=ignore cmake
+              python3 -m pip install --root-user-action=ignore build
+              cargo --version; cmake --version | head -1; go version; python3 --version; "$PROTOC" --version
+              tool/build-wheel.sh
+            '
       # On macOS (no container), test the wheel in an isolated venv with a scrubbed PATH on the same VM.
       # tool/build-wheel.sh has already asserted via `otool -L` that compile links only macOS system
       # libraries (/usr/lib, /System/Library) and targets macOS <= 11.

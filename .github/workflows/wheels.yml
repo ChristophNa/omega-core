@@ -86,7 +86,7 @@ jobs:
     with:
       tag: musllinux_1_2_x86_64
       runner: ubuntu-latest
-      container: quay.io/pypa/musllinux_1_2_x86_64
+      docker_container: quay.io/pypa/musllinux_1_2_x86_64
       protoc: linux-x86_64
       protoc_sha256: a45cda0989c17dd950db55f6fbe1e5814c50fda08e87aa422980ac1f89dddbbc
       test_matrix: '{"include":[{"runner":"ubuntu-latest","python":"3.12"}]}'
@@ -98,7 +98,7 @@ jobs:
     with:
       tag: musllinux_1_2_aarch64
       runner: ubuntu-24.04-arm
-      container: quay.io/pypa/musllinux_1_2_aarch64
+      docker_container: quay.io/pypa/musllinux_1_2_aarch64
       protoc: linux-aarch_64
       protoc_sha256: 36b518ac14d90351cc6598228ed2bbe5afe4e357b1af470b07e0ec1609875de2
       test_matrix: '{"include":[{"runner":"ubuntu-24.04-arm","python":"3.12"}]}'
