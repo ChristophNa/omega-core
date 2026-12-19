@@ -10,6 +10,39 @@ from `1.0.0` onward).
 
 ## [Unreleased]
 
+### Added
+
+- **Imported meshes differentiate**: `bvhSdf(i)` and `vdbSdf(i, ..)` have derivatives. `.dp` and
+  `.d(var)` of an expression reading an imported mesh expand to the new `bvhSdfGradient` /
+  `vdbSdfGradient` builtins, a vec3 that takes its field's arguments: for `bvhSdf` the exact unit
+  vector from the nearest point on the mesh, for `vdbSdf` a central difference of the level set.
+  They are read at the coordinate a remap places the mesh at, so `.d(var)` takes the chain rule
+  through a mesh's placement and is zero for a mesh nothing moves. That lifts the "cannot
+  differentiate builtin bvhSdf" error from `.dp`, `.d(var)`, face tags and design velocities on
+  mesh-based parts, and from the blends that read their operands' normals (`unionRoundExact`, the
+  normalized chamfers, `edgeDistance`).
+  - Fidget lowers each gradient to three oracle leaves over the field oracle
+    (`tree_mesh_oracle_gradient`). A leaf's own gradient, which the mesher reads to place
+    vertices, is its row of the mesh's Hessian, so a mesh under an exact blend meshes with the
+    blend's true normals. The WGSL preview takes central differences of the baked grid.
+  - A gradient's own derivative (a second derivative of the mesh field) is a central difference
+    along the tangent's direction. The step is 1e-3 of the distance to the mesh, with a floor of
+    1e-5 of the point's distance from the origin near the surface, so it holds in any model unit.
+  - The parser checks the gradients' arguments as it does their fields'.
+  - Tapes replayed in another process (`gsl compile -t field`, the browser) do not yet rebind
+    gradient leaves.
+
+### Fixed
+
+- **WGSL preview of a mesh read inside a larger expression**: `bvhSdf` / `vdbSdf` (and their
+  gradients) lower to one inline sample instead of `let` bindings. A remap's or exact blend's
+  helper function keeps only the lets its return reads, and those reads are fixed before the
+  sample named its lets, so `remap(2 * bvhSdf(0) + 1, q)` or a mesh operand of `unionRoundExact`
+  produced WGSL that referenced an undefined `gsl_msVal`.
+- **WGSL preview of the derivative of an exact blend**: a `select` between a scalar and a vector
+  (the derivative of `clamp(v, lo, hi)` for a vector `v` and scalar bounds) splats the scalar.
+  `.dp` and `.d(var)` of a three-argument `unionRoundExact` produced WGSL naga rejects.
+
 ## [0.3.0] - 2026-12-17
 
 ### Breaking

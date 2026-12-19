@@ -160,6 +160,13 @@ geometry returns into `Result.AudioReturns`; geometry may be empty when audio is
 - `vdbSdf(index[, voxelDivisor[, halfBandVoxels]])` samples a pre-baked OpenVDB narrow-band level set.
   `voxelDivisor`, a positive integer literal with default 256, sets the resolution along the mesh's
   longest box axis. `halfBandVoxels`, a positive literal with default 3, sets the band.
+- `bvhSdfGradient(index)` and `vdbSdfGradient(index[, ...])` take their field's arguments and
+  return its gradient at `p`: for `bvhSdf` the exact unit vector from the nearest point on the
+  mesh, for `vdbSdf` a central difference of the level set. They are what the mesh fields
+  differentiate to: `.dp` and `.d(var)` take the chain rule through a `remap` that places the
+  mesh, and a mesh nothing moves has a zero `.d(var)`. The gradient's own derivative, which an
+  exact blend over a mesh needs, is a central difference along the tangent with a step
+  proportional to the distance to the mesh.
 - `noiseHash3(coord)` reads a pre-baked 64³ noise tile with supercell folding.
 - The spinodoid builtins key a kernel table baked at compile time. A graded table is baked over the call's
   `box`; a stationary one repeats.

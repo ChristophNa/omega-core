@@ -144,6 +144,10 @@ func (w *walker) walkOperand(op *program.Operand) {
 		fc := v.FnCall
 		if fc.Reference.Prefix == "" {
 			name := fc.Reference.Name
+			// A field's gradient samples the same grid as the field.
+			if field, ok := program.MeshSdfField(name); ok {
+				name = field
+			}
 			switch name {
 			case "bvhSdf", "vdbSdf":
 				if len(fc.Arguments) >= 1 {

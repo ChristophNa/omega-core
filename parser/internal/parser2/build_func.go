@@ -215,23 +215,19 @@ func buildFunctionCall(buildScope scope.BuilderScope, fnCall *FunctionCall) (*pr
 		}
 		return buildMeshCall(buildScope, fnCall, pos, endPos)
 	}
-	if fnName == "bvhSdf" {
+	// A mesh field's gradient takes the arguments its field takes, checked the
+	// same way.
+	if field, ok := program.MeshSdfField(fnName); ok {
 		if pkgName != "" {
 			return nil, &participle.ParseError{
 				Pos: pos,
-				Msg: "cannot import bvhSdf",
+				Msg: "cannot import " + fnName,
 			}
 		}
-		return buildBvhSdfCall(buildScope, fnCall, pos, endPos)
-	}
-	if fnName == "vdbSdf" {
-		if pkgName != "" {
-			return nil, &participle.ParseError{
-				Pos: pos,
-				Msg: "cannot import vdbSdf",
-			}
+		if field == program.BvhSdf {
+			return buildBvhSdfCall(buildScope, fnName, fnCall, pos, endPos)
 		}
-		return buildVdbSdfCall(buildScope, fnCall, pos, endPos)
+		return buildVdbSdfCall(buildScope, fnName, fnCall, pos, endPos)
 	}
 
 	// name.d(var), the derivative of the variable `name` with respect to
@@ -550,14 +546,14 @@ func buildMeshCall(buildScope scope.BuilderScope, funcCall *FunctionCall, pos, e
 // from the implicit position p to an imported mesh sampled by a
 // BVH-accelerated triangle-set distance oracle. The single argument must be
 // a non-negative integer literal; it selects the mesh by session-scoped
-// import order.
-func buildBvhSdfCall(buildScope scope.BuilderScope, funcCall *FunctionCall, pos, endPos lexer.Position) (*program.Operand, error) {
-	builtin := program.BuiltinNamed("bvhSdf")
+// import order. name is bvhSdf, or its gradient bvhSdfGradient.
+func buildBvhSdfCall(buildScope scope.BuilderScope, name string, funcCall *FunctionCall, pos, endPos lexer.Position) (*program.Operand, error) {
+	builtin := program.BuiltinNamed(name)
 	rawArgs := funcCall.Arguments
 	if len(rawArgs) != builtin.MinArgs {
 		return nil, &participle.ParseError{
 			Pos: pos,
-			Msg: fmt.Sprintf("bvhSdf requires exactly %d argument, got %d", builtin.MinArgs, len(rawArgs)),
+			Msg: fmt.Sprintf("%s requires exactly %d argument, got %d", name, builtin.MinArgs, len(rawArgs)),
 		}
 	}
 	indexOp, err := buildMeshIndexArg(buildScope, rawArgs[0], pos, endPos)
@@ -565,7 +561,7 @@ func buildBvhSdfCall(buildScope scope.BuilderScope, funcCall *FunctionCall, pos,
 		return nil, err
 	}
 	return program.NewFnCall(
-		"", "bvhSdf", []*program.Operand{indexOp},
+		"", name, []*program.Operand{indexOp},
 		posToLocation(pos), posToLocation(endPos),
 	), nil
 }
@@ -603,14 +599,15 @@ func buildMeshIndexArg(buildScope scope.BuilderScope, expr *Expression, pos, end
 // axis — the actual world-space cell size is mesh-bbox-longest /
 // voxelDivisor. Higher values give sharper bakes at quadratic memory
 // cost. All arguments must be compile-time literals (the canvas agent
-// uses them as bake-cache keys before the program runs).
-func buildVdbSdfCall(buildScope scope.BuilderScope, funcCall *FunctionCall, pos, endPos lexer.Position) (*program.Operand, error) {
-	builtin := program.BuiltinNamed("vdbSdf")
+// uses them as bake-cache keys before the program runs). name is vdbSdf, or
+// its gradient vdbSdfGradient, which samples the same bake.
+func buildVdbSdfCall(buildScope scope.BuilderScope, name string, funcCall *FunctionCall, pos, endPos lexer.Position) (*program.Operand, error) {
+	builtin := program.BuiltinNamed(name)
 	rawArgs := funcCall.Arguments
 	if len(rawArgs) < builtin.MinArgs || len(rawArgs) > builtin.MaxArgs {
 		return nil, &participle.ParseError{
 			Pos: pos,
-			Msg: fmt.Sprintf("vdbSdf requires between %d and %d arguments, got %d",
+			Msg: fmt.Sprintf("%s requires between %d and %d arguments, got %d", name,
 				builtin.MinArgs, builtin.MaxArgs, len(rawArgs)),
 		}
 	}
@@ -624,7 +621,7 @@ func buildVdbSdfCall(buildScope scope.BuilderScope, funcCall *FunctionCall, pos,
 		if !ok || divisor <= 0 {
 			return nil, &participle.ParseError{
 				Pos: pos,
-				Msg: "vdbSdf() second argument (voxelDivisor) must be a positive integer literal — voxels along the longest bbox axis",
+				Msg: name + "() second argument (voxelDivisor) must be a positive integer literal — voxels along the longest bbox axis",
 			}
 		}
 		args = append(args, &program.Operand{
@@ -638,7 +635,7 @@ func buildVdbSdfCall(buildScope scope.BuilderScope, funcCall *FunctionCall, pos,
 		if !ok {
 			return nil, &participle.ParseError{
 				Pos: pos,
-				Msg: "vdbSdf() third argument (halfBandVoxels) must be a positive numeric literal",
+				Msg: name + "() third argument (halfBandVoxels) must be a positive numeric literal",
 			}
 		}
 		args = append(args, &program.Operand{
@@ -648,7 +645,7 @@ func buildVdbSdfCall(buildScope scope.BuilderScope, funcCall *FunctionCall, pos,
 		})
 	}
 	return program.NewFnCall(
-		"", "vdbSdf", args,
+		"", name, args,
 		posToLocation(pos), posToLocation(endPos),
 	), nil
 }

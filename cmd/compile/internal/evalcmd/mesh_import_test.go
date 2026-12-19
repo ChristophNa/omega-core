@@ -1,6 +1,7 @@
 package evalcmd_test
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,4 +56,52 @@ func TestImportedMesh_VdbSdf(t *testing.T) {
 	values := r["groups"].([]any)[0].(map[string]any)["values"].([]any)[0].([]any) // component 0, by point
 	near(t, 0.05, values[0], 0.02)
 	assert.True(t, number(t, values[1]) < 0, "the centre is inside: %v", values[1])
+}
+
+// A mesh placed by a slider differentiates through the placement: .dp is the mesh's gradient at the placed point
+// and .d(s) its design velocity, off the box's face and off its edge. An exact blend reads the mesh's gradient,
+// so the blend's own gradient, the one fidget's mesher reads to place vertices, needs the mesh's Hessian; it
+// matches a finite difference of the blend's values, and so does the blend's .dp.
+func TestImportedMesh_Derivatives(t *testing.T) {
+	source := boxDocument(t, "@scene(40)\nimportMesh 0 \"box.stl\";\n@range(0, 4) s = 2.0;\n"+
+		"body = remap(bvhSdf(0), p - [s, 0, 0]);\n"+
+		"fillet = unionRoundExact(body, length(p - [12, 0, 7]) - 3, 3);\nreturn fillet;\n")
+	r, code := ask(t, source, map[string]any{"op": "eval", "exprs": []string{"body.dp", "body.d(s)"},
+		"points": [][3]float64{{15, 0, 0}, {14, 7, 0}}})
+	require.Equal(t, 0, code, r)
+	groups := r["groups"].([]any)
+	component := func(group, comp, point int) any {
+		return groups[group].(map[string]any)["values"].([]any)[comp].([]any)[point]
+	}
+	diagonal := 1 / math.Sqrt2
+	for point, want := range [][4]float64{{1, 0, 0, -1}, {diagonal, diagonal, 0, -diagonal}} {
+		for k := 0; k < 3; k++ {
+			near(t, want[k], component(0, k, point), 1e-5)
+		}
+		near(t, want[3], component(1, 0, point), 1e-5)
+	}
+
+	// Where the blend's normal turns with the box's: the second point was off by 0.2 when the gradient leaves
+	// gave no derivative of their own.
+	const h = 1e-2
+	for _, at := range [][3]float64{{13.5, 0.5, 4.2}, {11, 1, 4.5}} {
+		points := [][3]float64{at}
+		for k := 0; k < 3; k++ {
+			ahead, behind := at, at
+			ahead[k] += h
+			behind[k] -= h
+			points = append(points, ahead, behind)
+		}
+		r, code := ask(t, source, map[string]any{"op": "eval", "exprs": []string{"fillet", "fillet.dp"}, "points": points})
+		require.Equal(t, 0, code, r)
+		fillet := r["groups"].([]any)[0].(map[string]any)
+		values := fillet["values"].([]any)[0].([]any)
+		gradient := fillet["gradients"].([]any)[0].([]any)[0].([]any)
+		dp := r["groups"].([]any)[1].(map[string]any)["values"].([]any)
+		for k := 0; k < 3; k++ {
+			fd := (number(t, values[1+2*k]) - number(t, values[2+2*k])) / (2 * h)
+			near(t, fd, gradient[k], 2e-3)
+			near(t, fd, dp[k].([]any)[0], 2e-3)
+		}
+	}
 }

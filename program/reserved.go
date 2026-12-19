@@ -67,6 +67,58 @@ func IsGaborSpinodoidGradient(name string) bool {
 	return name == GaborSpinodoidGradient || name == FastGaborSpinodoidGradient
 }
 
+// The distance fields over an imported mesh.
+const (
+	// BvhSdf is the exact signed distance to an imported mesh's triangles.
+	BvhSdf = "bvhSdf"
+	// VdbSdf is the signed distance read from an OpenVDB level set baked from
+	// an imported mesh.
+	VdbSdf = "vdbSdf"
+)
+
+// The gradients of the mesh distance fields at the implicit p. Each takes the
+// arguments its field takes, and carries the field's derivatives (.dp,
+// .d(var)) the way GaborSpinodoidGradient carries GaborSpinodoid's.
+const (
+	// BvhSdfGradient is the gradient of BvhSdf: the exact unit vector from
+	// the nearest point on the mesh.
+	BvhSdfGradient = "bvhSdfGradient"
+	// VdbSdfGradient is the gradient of VdbSdf: a central difference of the
+	// level set.
+	VdbSdfGradient = "vdbSdfGradient"
+)
+
+// MeshSdfField reports which mesh distance field a builtin reads, BvhSdf or
+// VdbSdf. A gradient reads the same mesh as its field, registered the same
+// way, so it reports its field. ok is false for any other name.
+func MeshSdfField(name string) (field string, ok bool) {
+	switch name {
+	case BvhSdf, BvhSdfGradient:
+		return BvhSdf, true
+	case VdbSdf, VdbSdfGradient:
+		return VdbSdf, true
+	}
+	return "", false
+}
+
+// MeshSdfGradient returns the gradient builtin of the mesh distance field
+// named field, BvhSdf or VdbSdf, and "" for any other name.
+func MeshSdfGradient(field string) string {
+	switch field {
+	case BvhSdf:
+		return BvhSdfGradient
+	case VdbSdf:
+		return VdbSdfGradient
+	}
+	return ""
+}
+
+// IsMeshSdfGradient reports whether name is the gradient of a mesh distance
+// field.
+func IsMeshSdfGradient(name string) bool {
+	return name == BvhSdfGradient || name == VdbSdfGradient
+}
+
 const PixelSize = "pixelSize"
 
 const DisplacementDrawn = "displacementDrawn"
@@ -204,6 +256,8 @@ var reservedMap = map[string]bool{
 	"mesh":           true,
 	"bvhSdf":         true,
 	"vdbSdf":         true,
+	BvhSdfGradient:   true,
+	VdbSdfGradient:   true,
 	"meshWarped":     true,
 	"vdbSdfWarped":   true,
 	"meshUnion":      true,

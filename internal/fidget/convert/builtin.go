@@ -75,6 +75,8 @@ func (d *Delegate) BuildBuiltinCall(
 		return d.builtinBvhSdf(op, call)
 	case "vdbSdf":
 		return d.builtinVdbSdf(op, call)
+	case program.BvhSdfGradient, program.VdbSdfGradient:
+		return d.builtinMeshSdfGradient(op, call)
 	case "meshUnion", "meshIntersect", "meshDifference":
 		// Defense-in-depth: the canvas slicer carves these mesh-CSG
 		// operators out into AssetLeaf / SdfLeaf / BoolNode well before
@@ -260,6 +262,43 @@ func (d *Delegate) builtinVdbSdf(
 	}
 	tree := fidget.VdbOracleTree(assetID)
 	return NewTreeNode(op, op.Start, tree)
+}
+
+// builtinMeshSdfGradient turns a bvhSdfGradient(i) or vdbSdfGradient(i, ...)
+// call into three oracle tree leaves, the x, y and z of the gradient of the
+// field oracle bvhSdf(i) or vdbSdf(i, ...) reads, which must already be
+// registered the way the field's own leaf needs it.
+func (d *Delegate) builtinMeshSdfGradient(
+	op *program.Operand, call *program.FnCall,
+) (build.Expression, error) {
+	name := call.Reference.Name
+	field, _ := program.MeshSdfField(name)
+	builtin := program.BuiltinNamed(name)
+	if len(call.Arguments) < builtin.MinArgs || len(call.Arguments) > builtin.MaxArgs {
+		return nil, fmt.Errorf("%s: expected %d-%d arguments, got %d",
+			name, builtin.MinArgs, builtin.MaxArgs, len(call.Arguments))
+	}
+	valOp, ok := call.Arguments[0].T.(*program.Operand_Value)
+	if !ok {
+		return nil, fmt.Errorf("%s: argument must be a literal integer index", name)
+	}
+	if valOp.Value < 0 {
+		return nil, fmt.Errorf("%s: asset index must be non-negative, got %g", name, valOp.Value)
+	}
+	assetID := uint32(valOp.Value)
+	vdb := field == program.VdbSdf
+	leaves := make([]fidget.TreeIndex, 3)
+	for comp := range leaves {
+		leaf, ok := fidget.MeshOracleGradientTree(assetID, vdb, uint32(comp))
+		if !ok {
+			return nil, fmt.Errorf(
+				"%s(%d): no %s asset registered for index %d — the mesh must be "+
+					"registered before mesh-out, as for %s(%d)",
+				name, assetID, field, assetID, field, assetID)
+		}
+		leaves[comp] = leaf
+	}
+	return NewTreeNode(op, op.Start, leaves...)
 }
 
 // acosh(x) = ln(x + sqrt(x² - 1)) — element-wise

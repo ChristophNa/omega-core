@@ -38,6 +38,18 @@ func NewSelect2(
 		wTrueExpr = wTrueExpr.ToNum()
 		wFalseExpr = wFalseExpr.ToNum()
 	}
+	// GSL broadcasts a scalar branch against a vector one, as the derivative
+	// of clamp(v, lo, hi) has for a vector v and scalar bounds; WGSL's select
+	// takes one type for both, so the scalar is splatted.
+	trueType, falseType := wTrueExpr.WGSLType(), wFalseExpr.WGSLType()
+	switch {
+	case trueType.IsNumericVector() && falseType.IsNumericScalar():
+		wFalseExpr = NewCastExpr(op, trueType, wFalseExpr)
+		wResultType = trueType
+	case falseType.IsNumericVector() && trueType.IsNumericScalar():
+		wTrueExpr = NewCastExpr(op, falseType, wTrueExpr)
+		wResultType = falseType
+	}
 
 	s := &Select2{
 		CondExpr:  wCondExpr.Unwrap(),

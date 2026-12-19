@@ -305,6 +305,9 @@ func (d *Delegate) BuildBuiltinCall(
 	// extractMeshDecls). Nested mesh() calls emit a `1e30` sentinel below
 	// so SDF math collapses to the other operand and the rasterized mesh
 	// shows up via the existing depth compositor.
+	if program.IsMeshSdfGradient(builtin.Name) {
+		return d.BuildMeshSdfGradientCall(op, fnCall, expressions)
+	}
 	if builtin.Name == "bvhSdf" || builtin.Name == "vdbSdf" {
 		return d.BuildMeshSdfCall(op, fnCall, expressions)
 	}

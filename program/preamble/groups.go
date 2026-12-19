@@ -22,7 +22,7 @@ var builtinGroups = []builtinGroup{
 		Summary: "Imported meshes and STEP bodies: importing and placing them, distances to them, mesh booleans at export, and simulated warps.",
 		Names: []string{
 			"importMesh", "importStep", "importWarp", "mesh", "meshWarped",
-			"bvhSdf", "vdbSdf", "vdbSdfWarped", "warpField",
+			"bvhSdf", "vdbSdf", "bvhSdfGradient", "vdbSdfGradient", "vdbSdfWarped", "warpField",
 			"meshUnion", "meshIntersect", "meshDifference",
 		},
 	},

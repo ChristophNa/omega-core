@@ -815,6 +815,7 @@ func documentNames(prog *program.Program) map[string]bool {
 // the package the call is written in.
 var assetBuiltins = map[string]bool{
 	"mesh": true, "importStep": true, "importMesh": true, "importWarp": true, "bvhSdf": true, "vdbSdf": true,
+	program.BvhSdfGradient: true, program.VdbSdfGradient: true,
 	"facePoint": true, "edgePoint": true, "vertexPoint": true, "circleCenter": true,
 }
 

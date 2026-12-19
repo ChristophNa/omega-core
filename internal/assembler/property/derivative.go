@@ -647,6 +647,94 @@ func (dd *derivDomain) Builtin(name string, args []Value) (Value, error) {
 	return nil, fmt.Errorf("cannot differentiate builtin %q", name)
 }
 
+// The central difference that differentiates a mesh field's gradient (a second
+// derivative of the field) steps a length L along the unit direction of p's
+// tangent, L = meshGradientStep·|f(q)| + meshGradientFloor·|q|. No backend has
+// a mesh field's Hessian for an expression to read, and the exact gradient is
+// piecewise smooth: constant over the region nearest a face, and turning only
+// in the regions nearest an edge or a vertex, at the rate 1/distance. A step proportional to
+// the distance |f| keeps the truncation error at about meshGradientStep²
+// relative, in whatever unit the model is drawn; the |q| term keeps the step
+// above the f32 rounding of the coordinate near the surface, where |f| → 0.
+// Both scale with the model, so neither assumes millimetres.
+const (
+	meshGradientStep  = 1e-3
+	meshGradientFloor = 1e-5
+	// meshGradientTiny keeps the difference finite where it would divide by
+	// zero: a zero tangent has no direction, and at the origin, on the
+	// surface, both terms of L vanish.
+	meshGradientTiny = 1e-20
+)
+
+// ArgsCall differentiates the mesh distance fields, bvhSdf and vdbSdf, and
+// their gradients. Builtin differentiates a call through its arguments, but
+// these read p implicitly, so their derivative cannot come from there. The
+// call is evaluated at whatever p is in the frame it is met in, and a remap (a
+// translation, a rotation, a scale) may have rebound that p to a coordinate q
+// of the document's p. So this rule reads p from the frame:
+//
+//	field  at q:  value REMAP(field(args), q),     tangent dot(gradient at q, q')
+//	gradient at q: value REMAP(gradient(args), q),  tangent a central difference
+//	                                                of gradient along q'
+//
+// where q is p itself outside any remap, and the REMAP is then left out. A
+// q' of zero (a .d(var) whose var does not move the mesh) makes the tangent
+// exactly zero: an imported mesh stays where it is.
+func (dd *derivDomain) ArgsCall(name string, args []*program.Operand, eval func(*program.Operand) (Value, error)) (Value, bool, error) {
+	field, ok := program.MeshSdfField(name)
+	if !ok {
+		return nil, false, nil
+	}
+	pv, err := eval(ref(program.PVarName))
+	if err != nil {
+		return nil, true, err
+	}
+	p := pv.(dual)
+	// The arguments (the mesh index and vdbSdf's bake hints) are constants;
+	// only their primals are kept, which resolves a name bound inside an
+	// inlined function to what it stands for.
+	primals := make([]*program.Operand, len(args))
+	for i, a := range args {
+		v, err := eval(a)
+		if err != nil {
+			return nil, true, err
+		}
+		primals[i] = v.(dual).primal
+	}
+	at := func(builtin string, q *program.Operand) *program.Operand {
+		c := call(builtin, primals...)
+		if isPRef(q) {
+			return c
+		}
+		return nary(program.Operation_REMAP, c, q)
+	}
+	value := at(name, p.primal)
+	if p.tangent == nil || isZeroTangent(p.tangent) {
+		return dual{value, num(0)}, true, nil
+	}
+	if name == field {
+		gradient := at(program.MeshSdfGradient(field), p.primal)
+		return dual{value, call("dot", gradient, p.tangent)}, true, nil
+	}
+	// g' = |t|·(g(q + L·t̂) − g(q − L·t̂)) / 2L.
+	speed := call("length", p.tangent)
+	dir := div(p.tangent, nary(program.Operation_MAX, speed, num(meshGradientTiny)))
+	length := add(
+		mul(num(meshGradientStep), un(program.Operation_ABS, at(field, p.primal))),
+		mul(num(meshGradientFloor), call("length", p.primal)),
+		num(meshGradientTiny))
+	step := mul(length, dir)
+	ahead := at(name, add(p.primal, step))
+	behind := at(name, sub(p.primal, step))
+	return dual{value, mul(speed, div(sub(ahead, behind), mul(num(2), length)))}, true, nil
+}
+
+// isPRef reports whether op is the bare implied position p.
+func isPRef(op *program.Operand) bool {
+	r, ok := op.T.(*program.Operand_Reference)
+	return ok && r.Reference.Prefix == "" && r.Reference.Name == program.PVarName
+}
+
 // --- dual folds & helpers ---------------------------------------------------
 
 // vecTerm builds one term of a vector builtin's product rule, or the literal

@@ -196,14 +196,15 @@ func (w *walker) fnCall(fc *program.FnCall) {
 	ref := fc.Reference
 	if ref != nil {
 		isMesh := ref.Name == "mesh"
-		isBvhSdf := ref.Name == "bvhSdf"
-		isVdbSdf := ref.Name == "vdbSdf"
-		if isMesh || isBvhSdf || isVdbSdf {
+		// A field's gradient reads the same mesh, built the same way.
+		field, isSdf := program.MeshSdfField(ref.Name)
+		isVdbSdf := field == program.VdbSdf
+		if isMesh || isSdf {
 			if len(fc.Arguments) > 0 {
 				if vv, ok := fc.Arguments[0].T.(*program.Operand_Value); ok {
 					meshRef := MeshReference{
 						Index: int(vv.Value),
-						IsSdf: isBvhSdf || isVdbSdf,
+						IsSdf: isSdf,
 						IsVdb: isVdbSdf,
 					}
 					if isVdbSdf {

@@ -133,6 +133,13 @@ c_int     register_vdb_oracle(uint32_t asset_id, const float* vertices,
 c_int     has_vdb_oracle(uint32_t asset_id);
 TreeIndex tree_vdb_oracle(uint32_t asset_id);
 
+// The gradient of a mesh-distance oracle (bvhSdfGradient / vdbSdfGradient):
+// a Tree leaf evaluating component comp (0 x, 1 y, 2 z) of the gradient of the
+// field oracle registered under field_id (asset_id, or asset_id | 0x8000_0000
+// for a VDB oracle) at the implicit (x,y,z). Returns UINT64_MAX when no field
+// oracle is registered under field_id.
+TreeIndex tree_mesh_oracle_gradient(uint32_t field_id, uint32_t comp);
+
 // Sample the registered VDB level set into a uniform dense grid and
 // return packed bytes (dims[3] u32 + bbox_min[3] f32 + bbox_max[3] f32 +
 // values f32[dims_x*dims_y*dims_z]). Returns NULL on failure (asset not
@@ -1235,6 +1242,25 @@ func HasVdbOracle(assetID uint32) bool {
 // assetID.
 func VdbOracleTree(assetID uint32) TreeIndex {
 	return TreeIndex(C.tree_vdb_oracle(C.uint32_t(assetID)))
+}
+
+// vdbOracleBit is the bit a VDB oracle's registry key carries above its asset
+// id, keeping it apart from the BVH oracle of the same asset. It must agree
+// with the Rust side's VDB_ASSET_BIT.
+const vdbOracleBit uint32 = 0x8000_0000
+
+// MeshOracleGradientTree returns a tree leaf evaluating component comp (0 x,
+// 1 y, 2 z) of the gradient of the mesh-distance oracle registered for
+// assetID, the BVH oracle or, with vdb, the VDB one, at the implicit (x, y, z):
+// the bvhSdfGradient / vdbSdfGradient builtins. ok is false when no such
+// oracle is registered.
+func MeshOracleGradientTree(assetID uint32, vdb bool, comp uint32) (TreeIndex, bool) {
+	key := assetID
+	if vdb {
+		key |= vdbOracleBit
+	}
+	t := TreeIndex(C.tree_mesh_oracle_gradient(C.uint32_t(key), C.uint32_t(comp)))
+	return t, t != ^TreeIndex(0)
 }
 
 // ExtractVdbDenseBytes samples the registered VDB level set for assetID

@@ -76,17 +76,9 @@ func (s *MeshSdfSlots) SdShapeParamsSuffix() string {
 	return string(sb)
 }
 
-// BuildMeshSdfCall is the codegen for a bvhSdf(index) or
-// vdbSdf(index, ...) builtin call. It returns an Expression whose Codegen
-// emits two let-bindings at function scope (bbox-relative uvw + sampled
-// distance with out-of-bbox sentinel) and evaluates to the sampled f32
-// value.
-//
-// Precondition: the index argument is a literal non-negative integer, which
-// the parser (buildBvhSdfCall / buildVdbSdfCall in
-// agent/parser/internal/parser/build.go) already guarantees. The
-// asset-index → slot mapping is looked up on the Delegate, which was
-// populated at Module build time.
+// MeshSdfExpr is the preview of a bvhSdf(index) or vdbSdf(index, ...) call:
+// the sampled f32 distance of its slot at p, as one inline expression
+// (meshSdfSampleWGSL).
 type MeshSdfExpr struct {
 	wgsl.Expression
 	slot int
@@ -94,67 +86,32 @@ type MeshSdfExpr struct {
 
 func NewMeshSdfExpr(op *program.Operand, slot int) *MeshSdfExpr {
 	m := &MeshSdfExpr{slot: slot}
-	m.Expression = wgsl.NewExpr(op, wgsl.TypeF32, build.PrecedenceHighest)
+	m.Expression = wgsl.NewExprWithReads(op, wgsl.TypeF32, build.PrecedenceHighest, meshSdfSlotReads(slot)...)
 	m.Expression.SetOuter(m)
 	return m
 }
 
+// meshSdfSlotReads are the uniforms of a mesh slot, which the inline sample
+// reads. The expression binds nothing of its own: a helper function (a
+// remap's) keeps only the lets its return reads, and an expression's reads are
+// fixed when it is built, before Codegen names any let, so a sample read
+// inside a larger expression (2·bvhSdf(0) + 1 under a remap, an exact blend's
+// operand) lost the lets it bound. p comes from the context (WithPExpr
+// carries a rebound p's reads).
+func meshSdfSlotReads(slot int) []string {
+	return []string{
+		fmt.Sprintf("sdfTex%d", slot), fmt.Sprintf("sdfSmp%d", slot),
+		fmt.Sprintf("sdfBMin%d", slot), fmt.Sprintf("sdfBSize%d", slot),
+	}
+}
+
 func (m *MeshSdfExpr) Codegen(ctx wgsl.CodegenContext) string {
-	slot := m.slot
-	pName := ctx.P().WGSLName()
-	bMin := fmt.Sprintf("sdfBMin%d", slot)
-	bSize := fmt.Sprintf("sdfBSize%d", slot)
-	tex := fmt.Sprintf("sdfTex%d", slot)
-	smp := fmt.Sprintf("sdfSmp%d", slot)
-
-	uvwVar := ctx.AssignUnique("gsl_msUvw",
-		fmt.Sprintf("(%s - %s) / %s", pName, bMin, bSize), pName, bMin, bSize)
-
-	// The texture is clamped-sampled so gsl_msSample is well-defined
-	// everywhere: inside the bbox it is the real signed distance (can
-	// go negative); outside the bbox it is the boundary-cell value
-	// (always positive because the bake pads the bbox by 20% so the
-	// mesh never touches the grid boundary).
-	sampleVar := ctx.AssignUnique("gsl_msSample", fmt.Sprintf(
-		"textureSampleLevel(%s, %s, clamp(%s, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0).r",
-		tex, smp, uvwVar), tex, smp, uvwVar)
-
-	// gsl_msOutside = Euclidean distance from p to the bbox (0 when
-	// inside). Used to extend the distance field analytically past the
-	// bake region. An earlier version returned max(gsl_msOutside,
-	// gsl_msSample) here — a loose lower bound that caused the
-	// offset-iso-surface to bulge axis-aligned along the bbox faces
-	// and converge to a rounded cube for large offsets.
-	outsideVar := ctx.AssignUnique("gsl_msOutside", fmt.Sprintf(
-		"length(max(vec3<f32>(0.0), max(%s - %s, %s - (%s + %s))))",
-		bMin, pName, pName, bMin, bSize), bMin, pName, bSize)
-
-	// Outside the bbox we extend the SDF by the triangle inequality:
-	// d(p, mesh) ≤ d(p, q) + d(q, mesh), where q is the closest bbox
-	// point to p. For convex meshes this bound is *exact* (a unit
-	// sphere mesh at origin with p on +x gives d = |p| - 1 = d(p, q) +
-	// d(q, mesh)), so offset surfaces like `bvhSdf(0) - 0.5` render
-	// as the true inflated shape instead of the rounded-cube artifact
-	// the earlier `max()` form produced. For non-convex meshes the
-	// bound is an upper bound, so a ray tracing past the bbox could
-	// overshoot the true surface — but the Quilez gradient correction
-	// handles the Lipschitz-1 gradient (gradient is a unit vector
-	// pointing outward from q plus a constant boundary-sample term)
-	// without issue, and the accuracy gain on typical mesh shapes is
-	// much more important than that edge case. Inside the bbox we
-	// still use the raw sample so negative (in-mesh) values come
-	// through.
-	msVar := ctx.AssignUnique("gsl_msVal", fmt.Sprintf(
-		"select(%s + %s, %s, %s == 0.0)",
-		outsideVar, sampleVar, sampleVar, outsideVar), outsideVar, sampleVar)
-	return msVar
+	return meshSdfSampleWGSL(m.slot, ctx.P().WGSLName())
 }
 
 // BuildMeshSdfCall is the codegen for a bvhSdf(index) or
-// vdbSdf(index, ...) builtin call. It returns an Expression whose Codegen
-// emits two let-bindings at function scope (bbox-relative uvw + sampled
-// distance with out-of-bbox sentinel) and evaluates to the sampled f32
-// value.
+// vdbSdf(index, ...) builtin call. It returns a MeshSdfExpr, which evaluates
+// to the sampled f32 distance.
 //
 // Precondition: the index argument is a literal non-negative integer, which
 // the parser (buildBvhSdfCall / buildVdbSdfCall in
@@ -165,25 +122,122 @@ func (d *Delegate) BuildMeshSdfCall(
 	op *program.Operand, fnCall *program.FnCall,
 	expressions []build.Expression,
 ) (build.Expression, error) {
+	slot, err := d.meshSdfSlot(fnCall)
+	if err != nil {
+		return nil, err
+	}
+	return NewMeshSdfExpr(op, slot), nil
+}
+
+// meshSdfSlot is the texture slot of the mesh a bvhSdf, vdbSdf or gradient call
+// reads.
+func (d *Delegate) meshSdfSlot(fnCall *program.FnCall) (int, error) {
 	// vdbSdf shares this codegen path and may carry up to 3 arguments
 	// (idx, voxelDivisor, halfBandVoxels); the trailing two are bake
 	// hints consumed by the canvas agent and are irrelevant to the
 	// WGSL preview sampler, which only needs the asset index.
 	if len(fnCall.Arguments) < 1 || len(fnCall.Arguments) > 3 {
-		return nil, fmt.Errorf("internal error: %s expected 1-3 arguments, got %d", fnCall.Reference.Name, len(fnCall.Arguments))
+		return 0, fmt.Errorf("internal error: %s expected 1-3 arguments, got %d", fnCall.Reference.Name, len(fnCall.Arguments))
 	}
 	valOp, ok := fnCall.Arguments[0].T.(*program.Operand_Value)
 	if !ok {
-		return nil, fmt.Errorf("%s() first argument must be a literal integer index", fnCall.Reference.Name)
+		return 0, fmt.Errorf("%s() first argument must be a literal integer index", fnCall.Reference.Name)
 	}
 	assetIndex := int(valOp.Value)
 	if d.meshSdfSlots == nil {
-		return nil, fmt.Errorf("internal error: mesh SDF slots not initialized")
+		return 0, fmt.Errorf("internal error: mesh SDF slots not initialized")
 	}
 	slot, ok := d.meshSdfSlots.Slot(assetIndex)
 	if !ok {
-		return nil, fmt.Errorf("internal error: %s(%d) has no assigned slot", fnCall.Reference.Name, assetIndex)
+		return 0, fmt.Errorf("internal error: %s(%d) has no assigned slot", fnCall.Reference.Name, assetIndex)
 	}
+	return slot, nil
+}
 
-	return NewMeshSdfExpr(op, slot), nil
+// meshSdfSampleWGSL is the sampled distance of slot at the position q (a WGSL
+// vec3 expression), inline.
+//
+// The texture is clamped-sampled so the sample is well-defined everywhere:
+// inside the bbox it is the real signed distance (can go negative); outside
+// the bbox it is the boundary-cell value (always positive because the bake
+// pads the bbox by 20% so the mesh never touches the grid boundary).
+//
+// Outside the bbox the SDF is extended by the triangle inequality: d(p, mesh)
+// ≤ d(p, q) + d(q, mesh), where q is the closest bbox point to p, so the
+// Euclidean distance to the bbox (0 inside it) is added to the sample. For
+// convex meshes this bound is *exact* (a unit sphere mesh at origin with p on
+// +x gives d = |p| - 1 = d(p, q) + d(q, mesh)), so offset surfaces like
+// `bvhSdf(0) - 0.5` render as the true inflated shape instead of the
+// rounded-cube artifact an earlier max(outside, sample) form produced. For
+// non-convex meshes the bound is an upper bound, so a ray tracing past the
+// bbox could overshoot the true surface — but the Quilez gradient correction
+// handles the Lipschitz-1 gradient (gradient is a unit vector pointing outward
+// from q plus a constant boundary-sample term) without issue, and the accuracy
+// gain on typical mesh shapes is much more important than that edge case.
+// Inside the bbox the added distance is exactly 0, so negative (in-mesh)
+// values come through unchanged.
+func meshSdfSampleWGSL(slot int, q string) string {
+	bMin := fmt.Sprintf("sdfBMin%d", slot)
+	bSize := fmt.Sprintf("sdfBSize%d", slot)
+	sample := fmt.Sprintf(
+		"textureSampleLevel(sdfTex%d, sdfSmp%d, clamp((%s - %s) / %s, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0).r",
+		slot, slot, q, bMin, bSize)
+	outside := fmt.Sprintf("length(max(vec3<f32>(0.0), max(%s - %s, %s - (%s + %s))))",
+		bMin, q, q, bMin, bSize)
+	return fmt.Sprintf("(%s + %s)", outside, sample)
+}
+
+// MeshSdfGradientExpr is the preview of bvhSdfGradient(i) / vdbSdfGradient(i,
+// ...): central differences of the sampled grid, one texel either side along
+// each axis. A texel is the finest step that sees the trilinear sample turn,
+// so the preview's gradient is the grid's, as smooth as its bake; the exact one
+// is the fidget path's.
+//
+// It is one inline expression, binding nothing. A helper function (a remap's)
+// keeps only the lets its return reads, and the reads of an expression are
+// fixed when it is built, before Codegen names any let; a gradient read inside
+// a larger expression (an exact blend's normal) would lose lets of its own.
+// The slot's uniforms are its reads; p comes from the context (WithPExpr
+// carries a rebound p's).
+type MeshSdfGradientExpr struct {
+	wgsl.Expression
+	slot int
+}
+
+func NewMeshSdfGradientExpr(op *program.Operand, slot int) *MeshSdfGradientExpr {
+	m := &MeshSdfGradientExpr{slot: slot}
+	m.Expression = wgsl.NewExprWithReads(op, wgsl.TypeVec3, build.PrecedenceHighest, meshSdfSlotReads(slot)...)
+	m.Expression.SetOuter(m)
+	return m
+}
+
+func (m *MeshSdfGradientExpr) Codegen(ctx wgsl.CodegenContext) string {
+	slot := m.slot
+	pName := ctx.P().WGSLName()
+	h := fmt.Sprintf("(sdfBSize%d / vec3<f32>(textureDimensions(sdfTex%d, 0)))", slot, slot)
+	axes := [3]string{
+		fmt.Sprintf("vec3<f32>(%s.x, 0.0, 0.0)", h),
+		fmt.Sprintf("vec3<f32>(0.0, %s.y, 0.0)", h),
+		fmt.Sprintf("vec3<f32>(0.0, 0.0, %s.z)", h),
+	}
+	var diffs [3]string
+	for k, e := range axes {
+		diffs[k] = fmt.Sprintf("%s - %s",
+			meshSdfSampleWGSL(slot, fmt.Sprintf("(%s + %s)", pName, e)),
+			meshSdfSampleWGSL(slot, fmt.Sprintf("(%s - %s)", pName, e)))
+	}
+	return fmt.Sprintf("(vec3<f32>(%s, %s, %s) / (2.0 * %s))", diffs[0], diffs[1], diffs[2], h)
+}
+
+// BuildMeshSdfGradientCall is the codegen for bvhSdfGradient(index) or
+// vdbSdfGradient(index, ...): the same slot as the field's, differenced.
+func (d *Delegate) BuildMeshSdfGradientCall(
+	op *program.Operand, fnCall *program.FnCall,
+	expressions []build.Expression,
+) (build.Expression, error) {
+	slot, err := d.meshSdfSlot(fnCall)
+	if err != nil {
+		return nil, err
+	}
+	return NewMeshSdfGradientExpr(op, slot), nil
 }

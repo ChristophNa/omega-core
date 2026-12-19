@@ -94,6 +94,9 @@ func (pa *PackageAnalyzer) inferBuiltinCall(name string, args []*program.Operand
 	case "mesh", "importMesh", "importStep", "importWarp", "bvhSdf", "vdbSdf", "meshWarped", "vdbSdfWarped":
 		return []*program.Type{program.NewScalarType()}, nil
 
+	case program.BvhSdfGradient, program.VdbSdfGradient:
+		return []*program.Type{program.NewListType(3, program.NewScalarType())}, nil
+
 	case "meshVolume", "meshArea", "meshMaxThickness":
 		return []*program.Type{program.NewScalarType()}, nil
 

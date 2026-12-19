@@ -418,6 +418,15 @@ compute derivatives of a field by automatic differentiation.
   call site; ` + "`.d(var)`" + ` is top-level only). Chains directly with other
   postfix accessors and indexing, e.g. ` + "`f.dp.x`" + ` or
   ` + "`v.d(t)[0]`" + `.
+  * Imported meshes differentiate too: ` + "`bvhSdf(i)`" + ` and
+  ` + "`vdbSdf(i, ..)`" + ` differentiate to their gradient builtins
+  (` + "`bvhSdfGradient`" + `, ` + "`vdbSdfGradient`" + `) at the point they
+  are read at, so a remap that places a mesh (` + "`remap(bvhSdf(0), p - [s, 0, 0])`" + `)
+  gives ` + "`.d(s)`" + ` by the chain rule, a mesh nothing moves has a zero
+  ` + "`.d(var)`" + `, and the blends that read their operands' normals
+  (` + "`unionRoundExact`" + `, ` + "`intersectChamferNormalized`" + `, ...)
+  take mesh operands. A derivative of a mesh's gradient (a ` + "`.dp`" + ` of
+  such a blend) is a central difference of the gradient builtin.
   Example: ` + "`vel = shape.dtime;`" + ` ` + "`n = normalize(shape.dp);`" + `
   ` + "`dVolume = volume.d(radius);`" + `
 

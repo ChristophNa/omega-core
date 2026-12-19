@@ -364,6 +364,24 @@ func evalExprNum(e *program.Expression, vars map[string][]float64) ([]float64, e
 			}
 		}
 		return out, nil
+	case program.Operation_REMAP:
+		// The body read at the coordinate: p, x, y and z rebound to it.
+		q, err := evalNum(e.Operands[1], vars)
+		if err != nil {
+			return nil, err
+		}
+		if len(q) != 3 {
+			return nil, fmt.Errorf("REMAP coordinate of length %d", len(q))
+		}
+		at := make(map[string][]float64, len(vars))
+		for k, v := range vars {
+			at[k] = v
+		}
+		at[program.PVarName] = q
+		at[program.XVarName] = q[0:1]
+		at[program.YVarName] = q[1:2]
+		at[program.ZVarName] = q[2:3]
+		return evalNum(e.Operands[0], at)
 	case program.Operation_SELECT:
 		cond, err := evalNum(e.Operands[0], vars)
 		if err != nil {
@@ -534,6 +552,9 @@ func evalCallNum(fc *program.FnCall, vars map[string][]float64) ([]float64, erro
 		return unaryNum(args, func(x float64) float64 { return x * math.Pi / 180 })
 	case "degrees":
 		return unaryNum(args, func(x float64) float64 { return x * 180 / math.Pi })
+	}
+	if stand, ok := standInCalls[fc.Reference.Name]; ok {
+		return stand(args, vars)
 	}
 	return nil, fmt.Errorf("test evaluator: unsupported call %q", fc.Reference.Name)
 }

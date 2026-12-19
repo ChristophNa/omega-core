@@ -133,6 +133,8 @@ var builtinsMap = map[string]*BuiltinType{
 	"importWarp":     {Name: "importWarp", MinArgs: 1, MaxArgs: 2},
 	"bvhSdf":         {Name: "bvhSdf", MinArgs: 1, MaxArgs: 1},
 	"vdbSdf":         {Name: "vdbSdf", MinArgs: 1, MaxArgs: 3},
+	BvhSdfGradient:   {Name: BvhSdfGradient, MinArgs: 1, MaxArgs: 1},
+	VdbSdfGradient:   {Name: VdbSdfGradient, MinArgs: 1, MaxArgs: 3},
 	"meshWarped":     {Name: "meshWarped", MinArgs: 3, MaxArgs: 6},
 	"vdbSdfWarped":   {Name: "vdbSdfWarped", MinArgs: 3, MaxArgs: 5},
 	"meshUnion":      {Name: "meshUnion", MinArgs: 1, MaxArgs: 100, Reduce: ReduceAll},

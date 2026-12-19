@@ -163,17 +163,20 @@ defined in [README.md](../README.md):
 - [ ] **L5. Single-Pass Vectorized Spatial Derivatives (`.dp`) & Jacobian Chain Rule**
   - **Current State:** `internal/assembler/property/derivative.go` evaluates `.dp` via three
     separate scalar forward-mode automatic-differentiation passes (`k = 0..2`), tripling AST
-    traversal, duplicating shared primal subexpressions, scalarizing companion function tangents,
-    and failing with `"cannot differentiate builtin"` on discrete/mesh leaves (`bvhSdf`, `vdbSdf`,
-    `mesh`).
+    traversal, duplicating shared primal subexpressions, and scalarizing companion function
+    tangents. The mesh fields `bvhSdf` and `vdbSdf` differentiate to their gradient builtins
+    (`bvhSdfGradient`, `vdbSdfGradient`) at the point they are read, with the chain rule through a
+    `REMAP`; `mesh` (a rasterized part, not a field) still fails with
+    `"cannot differentiate builtin"`.
   - **Goals:**
     - Replace 3-pass scalar AD with single-pass vectorized forward-mode AD seeding `p` with the 3x3
       identity matrix (`matrix.identity3()`).
     - Carry `vec3` gradients for scalar primals and column-major 3x3 Jacobians for `vec3`
       expressions, propagating derivatives across `REMAP` and vector-valued functions via
       `vector.multiply(matrix.transpose3(J), grad)`.
-    - Return zero tangents for non-differentiable discrete/mesh oracle built-ins, matching existing
-      noise hash leaves.
+    - Carry the mesh fields' gradient rule (`ArgsCall` in `derivative.go`) into the vectorized
+      pass: the gradient builtin contracted with the Jacobian of the read point. A mesh field is
+      not a discrete leaf: a zero tangent would drop a placed mesh's design velocity.
 
 - [ ] **L6. Unified Looped AST Lowering (`map`, Two-Argument `reduce`, `reduceCSG`, & Fusion)**
   - **Current State:** `internal/lower/map_reduce.go` eagerly unrolls all `map(fn, coll)` and

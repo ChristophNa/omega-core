@@ -239,7 +239,8 @@ func (f *meshFolder) operand(op *program.Operand) {
 			// The warped forms carry the same mesh slot in argument 0; their warp
 			// slot is a separate namespace and only ever appears as a literal, so
 			// it needs no folding.
-			if (name == "mesh" || name == "bvhSdf" || name == "vdbSdf" ||
+			_, meshSdf := program.MeshSdfField(name)
+			if (name == "mesh" || meshSdf ||
 				name == "meshWarped" || name == "vdbSdfWarped") && len(fc.Arguments) > 0 {
 				fc.Arguments[0] = f.foldIndex(fc.Arguments[0])
 			}

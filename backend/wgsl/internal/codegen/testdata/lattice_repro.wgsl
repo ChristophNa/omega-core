@@ -1,9 +1,5 @@
 fn gsl_remap(p: vec3<f32>, sdfTex0: texture_3d<f32>, sdfSmp0: sampler, sdfBMin0: vec3<f32>, sdfBSize0: vec3<f32>) -> f32 {
-  let gsl_msUvw = (p - sdfBMin0) / sdfBSize0;
-  let gsl_msSample = textureSampleLevel(sdfTex0, sdfSmp0, clamp(gsl_msUvw, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0).r;
-  let gsl_msOutside = length(max(vec3<f32>(0.0), max(sdfBMin0 - p, p - (sdfBMin0 + sdfBSize0))));
-  let gsl_msVal = select(gsl_msOutside + gsl_msSample, gsl_msSample, gsl_msOutside == 0.0);
-  let meshDist = gsl_msVal;
+  let meshDist = (length(max(vec3<f32>(0.0), max(sdfBMin0 - p, p - (sdfBMin0 + sdfBSize0)))) + textureSampleLevel(sdfTex0, sdfSmp0, clamp((p - sdfBMin0) / sdfBSize0, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0).r);
   return meshDist;
 }
 

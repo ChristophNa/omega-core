@@ -312,6 +312,16 @@ func TestPostfixModifierErrors(t *testing.T) {
 			want: "vdbSdf() third argument (halfBandVoxels) must be a positive numeric literal",
 		},
 		{
+			name: "vdb_sdf_gradient_divisor_rejects_a_name",
+			src:  "n = 128;\nx = vdbSdfGradient(0, n);\nreturn x.x;\n",
+			want: "vdbSdfGradient() second argument (voxelDivisor) must be a positive integer literal",
+		},
+		{
+			name: "bvh_sdf_gradient_takes_one_argument",
+			src:  "x = bvhSdfGradient(0, 1);\nreturn x.x;\n",
+			want: "bvhSdfGradient requires exactly 1 argument, got 2",
+		},
+		{
 			name: "u_then_second_rejected",
 			src:  "s = sphere(1);\nreturn s.u.second;\n",
 			want: "cannot apply .second after .u",
