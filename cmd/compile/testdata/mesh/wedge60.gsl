@@ -1,0 +1,6 @@
+// Tilted 60-degree triangular-prism wedge (apex at x = 6, back at x = -6, |z| <= 5).
+half = radians(30);
+top = (p.x - 6) * sin(half) + p.y * cos(half);
+bot = (p.x - 6) * sin(half) - p.y * cos(half);
+wedge = max(top, bot, -p.x - 6, abs(p.z) - 5);
+return transform.rotateZ(transform.rotateY(transform.rotateX(wedge, 0.22), -0.35), 0.19);

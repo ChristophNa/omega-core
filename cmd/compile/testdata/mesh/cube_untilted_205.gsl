@@ -1,0 +1,3 @@
+// Untilted 20.5 mm cube (volume = 8615.125 mm^3): axis-aligned faces placed
+// off integer grid planes to test clamped-QEF sliver resistance.
+return max(abs(p.x), abs(p.y), abs(p.z)) - 10.25;

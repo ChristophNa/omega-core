@@ -1,0 +1,5 @@
+// Sphere of radius 5 tangent to a 16 x 16 x 4 flat slab at the origin
+// (exact volume = 4/3 * pi * 5^3 + 1024).
+ball = length(p - [0, 0, 5]) - 5;
+slab = max(abs(p.x) - 8, abs(p.y) - 8, abs(p.z + 2) - 2);
+return min(ball, slab);

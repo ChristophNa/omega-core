@@ -1,0 +1,11 @@
+// Issue #2, case "pleat": a cylinder, meshed on a fixed grid:
+//
+//   gsl compile -t stl --subdivision 9 --bbox=-8,-8,-8,8,8,8 cylinder_rim_pleat.gsl
+//
+// The mesh is watertight, but next to the bottom rim (around 147 degrees) the
+// side wall folds over itself. One triangle faces into the cylinder, and its
+// neighbours cross it by up to 6e-4 mm. Every vertex there lies on the true
+// surface; the triangles join them in an order that overlaps. The fold repair
+// leaves it ("backward triangles 6 -> 6"). The same happens with --algo mdc, so
+// dual contouring makes the fold and the repair does not undo it.
+return max(cylinderZ([0.37, 0.21, 0], 5.3), abs(p.z - 0.07) - 3.1);

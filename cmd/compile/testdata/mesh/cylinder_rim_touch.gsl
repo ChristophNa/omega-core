@@ -1,0 +1,11 @@
+// Issue #2, case "touch": a plain cylinder, 10 mm across and 6 mm tall, meshed
+// with the defaults:
+//
+//   gsl compile -t stl cylinder_rim_touch.gsl
+//
+// The mesh is watertight. MeshLab flags 3 triangles as self-intersecting: two
+// side-wall triangles whose bottom edges lie in the end face's plane, and a thin
+// end-face triangle along the rim. One rim vertex sits 1e-9 mm (float32
+// rounding of z = -3) on the wrong side of that end-face triangle's plane, so
+// whether the triangles cross or only touch depends on the checker's tolerance.
+return max(cylinderZ([0, 0, 0], 5), abs(p.z) - 3);
