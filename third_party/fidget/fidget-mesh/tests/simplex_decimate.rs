@@ -261,11 +261,53 @@ fn decimate_clipped_open_mesh_preserves_boundary() {
     assert_eq!(topo.open_edges, raw_topo.open_edges);
 }
 
+struct MeshQualityStats {
+    min_q: f64,
+    median_q: f64,
+    frac_lt_020: f64,
+    max_valence: usize,
+}
+
+fn mesh_fe_quality(mesh: &Mesh) -> MeshQualityStats {
+    const TWO_SQRT3: f64 = 3.464_101_615_137_754_4;
+    let mut quals = Vec::with_capacity(mesh.triangles.len());
+    let mut valence = vec![0usize; mesh.vertices.len()];
+    for t in &mesh.triangles {
+        valence[t.x] += 1;
+        valence[t.y] += 1;
+        valence[t.z] += 1;
+        let a = mesh.vertices[t.x].cast::<f64>();
+        let b = mesh.vertices[t.y].cast::<f64>();
+        let c = mesh.vertices[t.z].cast::<f64>();
+        let ab = b - a;
+        let ac = c - a;
+        let bc = c - b;
+        let norm = ab.cross(&ac).norm();
+        let sum_l2 = ab.norm_squared() + ac.norm_squared() + bc.norm_squared();
+        let q = if sum_l2 > 0.0 {
+            (TWO_SQRT3 * norm / sum_l2).min(1.0)
+        } else {
+            0.0
+        };
+        quals.push(q);
+    }
+    quals.sort_by(|a, b| a.total_cmp(b));
+    let n = quals.len();
+    let lt_020 = quals.iter().filter(|&&q| q < 0.20).count();
+    MeshQualityStats {
+        min_q: quals.first().copied().unwrap_or(0.0),
+        median_q: quals.get(n / 2).copied().unwrap_or(0.0),
+        frac_lt_020: if n > 0 { lt_020 as f64 / n as f64 } else { 0.0 },
+        max_valence: valence.into_iter().max().unwrap_or(0),
+    }
+}
+
 #[test]
 fn decimate_with_shape_flips_curved_fin_and_preserves_thin_plate() {
     // 1. Curved cylinder decimated via `decimate_mesh_with_shape`: verifies
-    //    `grad_f`-guided edge flips fire, FE quality stays high, and topology
-    //    + volume remain exact.
+    //    `grad_f`-guided edge flips fire, FE triangle quality and vertex
+    //    valence stay high (catching regressions in `QUALITY_PENALTY_THR` or
+    //    `DEFAULT_MIN_TRIANGLE_QUALITY`), and topology + volume remain exact.
     let cyl = ((Tree::x().square() + Tree::y().square()).sqrt() - 5.0)
         .max(Tree::z().abs() - 3.0);
     let shape = VmShape::from(cyl);
@@ -303,8 +345,27 @@ fn decimate_with_shape_flips_curved_fin_and_preserves_thin_plate() {
     let rel_err = (topo.signed_volume - expected_vol).abs() / expected_vol;
     assert!(rel_err < 1e-2, "cylinder volume rel_err={rel_err}");
 
+    let cyl_q = mesh_fe_quality(&mesh);
+    assert!(
+        cyl_q.median_q >= 0.40,
+        "expected cylinder median FE quality >= 0.40, got {:.4}",
+        cyl_q.median_q
+    );
+    assert!(
+        cyl_q.frac_lt_020 <= 0.12,
+        "expected <= 12% skinny triangles (q < 0.20) on cylinder, got {:.2}%",
+        100.0 * cyl_q.frac_lt_020
+    );
+    assert!(
+        cyl_q.max_valence <= 16,
+        "expected cylinder max vertex valence <= 16, got {}",
+        cyl_q.max_valence
+    );
+
     // 2. Sub-cell thin plate (`plate05`): edge flips and QEM must NOT shave
-    //    perimeter bevels into flat faces (volume must remain accurate to 128).
+    //    perimeter bevels into flat faces (volume must remain accurate to 128),
+    //    and the 0.20 quality floor must prevent skinny needle strips along the
+    //    thin side walls.
     let plate = ((Tree::z() - 0.43).abs() - 0.25)
         .max(Tree::x().abs() - 8.0)
         .max(Tree::y().abs() - 8.0);
@@ -345,5 +406,12 @@ fn decimate_with_shape_flips_curved_fin_and_preserves_thin_plate() {
         "edge flips / QEM shaved plate05: raw {:.3} -> dec {:.3}",
         raw_plate_vol,
         p_topo.signed_volume
+    );
+    let plate_q = mesh_fe_quality(&p_mesh);
+    assert!(
+        plate_q.min_q >= 0.20 && plate_q.frac_lt_020 == 0.0,
+        "expected plate05 quality floor >= 0.20 (0% skinny tris), got min_q={:.4}, lt020={:.2}%",
+        plate_q.min_q,
+        100.0 * plate_q.frac_lt_020
     );
 }

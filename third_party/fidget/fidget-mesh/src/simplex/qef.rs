@@ -343,6 +343,27 @@ impl SimplexQef {
         free_axes: [bool; 3],
         margin_mu: f64,
     ) -> QefSolution {
+        self.solve_bounded_surface_with_unconstrained_error(
+            lo, hi, free_axes, margin_mu,
+        )
+        .0
+    }
+
+    /// Like [`Self::solve_bounded_surface`], also returning the unconstrained
+    /// 3D (`w = 0`) residual over `free_axes` prior to shrunk-box clamping.
+    ///
+    /// Checking consistency against the unconstrained residual ensures that a
+    /// clean sharp edge or 3-plane corner lying inside the outer `[0, mu]`
+    /// strip (which has zero unconstrained residual) is not misclassified as a
+    /// multi-sheet conflict just because shrunk-box clamping increases the
+    /// clamped residual.
+    pub(crate) fn solve_bounded_surface_with_unconstrained_error(
+        &self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        free_axes: [bool; 3],
+        margin_mu: f64,
+    ) -> (QefSolution, f64) {
         let mu = if margin_mu.is_finite() {
             margin_mu.clamp(0.0, 0.5)
         } else {
@@ -373,11 +394,14 @@ impl SimplexQef {
         }
 
         if self.grad_count == 0 {
-            return QefSolution {
-                pos: center,
-                value: 0.0,
-                error: 0.0,
-            };
+            return (
+                QefSolution {
+                    pos: center,
+                    value: 0.0,
+                    error: 0.0,
+                },
+                0.0,
+            );
         }
 
         let mut ata = [[0.0f64; 4]; 4];
@@ -427,7 +451,19 @@ impl SimplexQef {
         };
 
         let mut fixed_val = ctx.sh_center;
-        let sol = self.solve_recursive(&ctx, free_axes, &mut fixed_val, true);
+        let unconstrained = self.solve_subspace_surface(&ctx, free_axes, &fixed_val);
+        let unconstrained_err = if unconstrained.error.is_finite() {
+            unconstrained.error.max(0.0)
+        } else {
+            0.0
+        };
+        let sol = self.solve_recursive_from(
+            &ctx,
+            free_axes,
+            &mut fixed_val,
+            true,
+            Some(unconstrained),
+        );
 
         let mut out_pos = [
             sol.pos[0] + self.origin[0],
@@ -446,15 +482,18 @@ impl SimplexQef {
             }
         }
 
-        QefSolution {
-            pos: out_pos,
-            value: 0.0,
-            error: if sol.error.is_finite() {
-                sol.error.max(0.0)
-            } else {
-                0.0
+        (
+            QefSolution {
+                pos: out_pos,
+                value: 0.0,
+                error: if sol.error.is_finite() {
+                    sol.error.max(0.0)
+                } else {
+                    0.0
+                },
             },
-        }
+            unconstrained_err,
+        )
     }
 
     /// Recursive bounded solver over a subset of free axes in shifted coords.
@@ -465,11 +504,24 @@ impl SimplexQef {
         fixed_val: &mut [f64; 3],
         fix_w_zero: bool,
     ) -> QefSolution {
-        let sol = if fix_w_zero {
-            self.solve_subspace_surface(ctx, free_axes, fixed_val)
-        } else {
-            self.solve_subspace(ctx, free_axes, fixed_val)
-        };
+        self.solve_recursive_from(ctx, free_axes, fixed_val, fix_w_zero, None)
+    }
+
+    fn solve_recursive_from(
+        &self,
+        ctx: &SolveContext,
+        free_axes: [bool; 3],
+        fixed_val: &mut [f64; 3],
+        fix_w_zero: bool,
+        precomputed: Option<QefSolution>,
+    ) -> QefSolution {
+        let sol = precomputed.unwrap_or_else(|| {
+            if fix_w_zero {
+                self.solve_subspace_surface(ctx, free_axes, fixed_val)
+            } else {
+                self.solve_subspace(ctx, free_axes, fixed_val)
+            }
+        });
 
         let mut in_bounds = true;
         for a in 0..3 {

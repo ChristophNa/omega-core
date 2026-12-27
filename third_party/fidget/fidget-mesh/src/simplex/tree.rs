@@ -785,16 +785,19 @@ impl SimplexGrid {
                     // flat planes, sharp edges, concave pocket corners
                     // (`conrod`), curved rims (`bolt_seat`), and fillets lock
                     // directly onto the zero isosurface instead of drifting
-                    // toward their center of curvature `(c, ±R)`. When the 3D
-                    // surface residual exceeds `0.05 * min_cell_extent` (high
-                    // curvature relative to cell size or conflicting
+                    // toward their center of curvature `(c, ±R)`. Check
+                    // consistency against the unconstrained 3D residual (so
+                    // shrunk-box `[mu, 1-mu]` clamping of a clean sharp corner
+                    // in the `[0, mu]` strip never falsely triggers a 4D
+                    // fallback); when the unconstrained 3D RMS residual
+                    // exceeds `0.08 * min_cell_extent` (conflicting
                     // multi-sheet strips like `wedge10cut`), fall back to the
-                    // 4D solver so sub-cell thin strips and coarse curved
-                    // volumes stay accurate.
-                    let sol_3d = surf_qef.solve_bounded_surface(
-                        s_lo, s_hi, free, margin_mu,
-                    );
-                    let rms_3d = (2.0 * sol_3d.error
+                    // 4D solver so sub-cell thin strips stay accurate.
+                    let (sol_3d, unconstrained_err) = surf_qef
+                        .solve_bounded_surface_with_unconstrained_error(
+                            s_lo, s_hi, free, margin_mu,
+                        );
+                    let rms_3d = (2.0 * unconstrained_err
                         / f64::from(surf_qef.sample_count()))
                     .sqrt();
                     if rms_3d <= 0.08 * frame.min_cell_extent {

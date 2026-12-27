@@ -1672,7 +1672,10 @@ impl Decimator {
 
         // Cap resulting flat-face vertex valence to prevent high-valence
         // star-hub fans (still allowing collapses that do not increase valence).
-        let new_valence = self.star_u.len() + self.star_v.len() - 2;
+        // Both `star_u` and `star_v` contain the two shared triangles `(t0, t1)`
+        // that `commit_collapse` removes, so the post-collapse valence of `keep`
+        // is `(star_u.len() - 2) + (star_v.len() - 2)`.
+        let new_valence = (self.star_u.len() + self.star_v.len()).saturating_sub(4);
         if new_valence > STAGE1_MAX_VALENCE && new_valence > self.star_u.len() {
             return false;
         }

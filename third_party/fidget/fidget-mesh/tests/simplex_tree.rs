@@ -1181,6 +1181,31 @@ fn qef_solve_bounded_surface_locks_concave_curved_rim() {
         sol.pos
     );
     assert_eq!(sol.value, 0.0);
+
+    // A clean 3-plane corner in the outer `[0, mu]` strip (`x = 0.0`, `y = 0.0`,
+    // `z = 0.7` in `[0, 1]^3`) has zero unconstrained 3D residual and must keep
+    // its free flat-plane coordinate `z = 0.700` exact even when `x, y` clamp
+    // to `mu = 0.10`.
+    let corner_box = (Tree::x().abs() - 1.0)
+        .max(Tree::y().abs() - 1.0)
+        .max((Tree::z() - 0.35).abs() - 0.35); // z in [0.0, 0.7], x/y faces at ±1.0 (grid plane)
+    let cb_shape = bind_tree(corner_box);
+    let cb_grid = SimplexGrid::build(
+        &cb_shape,
+        &SimplexSettings {
+            depth: 2, // cell_h = 0.5 on [-1, 1]^3; cell [0.5, 1.0]x[0.5, 1.0]x[0.5, 1.0] has x=1, y=1, z=0.7
+            ..Default::default()
+        },
+    )
+    .expect("corner box build");
+    let corner_cell_vid = cb_grid
+        .vertex_id(VertexKey::new(7, 7, 7))
+        .expect("corner cell [3,3,3] interior vertex exists");
+    let cp = cb_grid.vertices()[corner_cell_vid].pos;
+    assert!(
+        (cp[2] - 0.7).abs() < 1e-6,
+        "clamped 3-plane corner drifted off flat z=0.7 plane: pos={cp:?}"
+    );
 }
 
 #[test]
