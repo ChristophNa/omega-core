@@ -43,6 +43,7 @@ ManifoldHandle* manifold_boolean(const ManifoldHandle* a,
                                  const ManifoldHandle* b, int op);
 ManifoldHandle* manifold_transform(const ManifoldHandle* h,
                                    const float* mat3x4);
+ManifoldHandle* manifold_simplify(const ManifoldHandle* h, double tolerance);
 int             manifold_to_stl(const ManifoldHandle* h, uint8_t** out_ptr,
                                 size_t* out_len);
 void            manifold_release(ManifoldHandle* h);
@@ -52,6 +53,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"math"
 	"unsafe"
 )
 
@@ -147,6 +149,23 @@ func Transform(h Handle, mat3x4 [12]float32) (Handle, error) {
 	ptr := C.manifold_transform(h.ptr, (*C.float)(unsafe.Pointer(&mat3x4[0])))
 	if ptr == nil {
 		return Handle{}, errors.New("manifold.Transform: rust returned NULL (op failed)")
+	}
+	return Handle{ptr: ptr}, nil
+}
+
+// Simplify returns a fresh handle simplified to the given geometric tolerance
+// (in mesh units; 0 uses Manifold's default tolerance). The input is not
+// consumed; callers retain ownership of h and must release both handles.
+func Simplify(h Handle, tolerance float64) (Handle, error) {
+	if !h.Valid() {
+		return Handle{}, errors.New("manifold.Simplify: invalid input handle")
+	}
+	if math.IsNaN(tolerance) || math.IsInf(tolerance, 0) || tolerance < 0 {
+		return Handle{}, fmt.Errorf("manifold.Simplify: invalid tolerance %g", tolerance)
+	}
+	ptr := C.manifold_simplify(h.ptr, C.double(tolerance))
+	if ptr == nil {
+		return Handle{}, errors.New("manifold.Simplify: rust returned NULL (op failed)")
 	}
 	return Handle{ptr: ptr}, nil
 }

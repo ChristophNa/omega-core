@@ -239,6 +239,27 @@ ManifoldHandle* mglue_transform(const ManifoldHandle* h,
   }
 }
 
+ManifoldHandle* mglue_simplify(const ManifoldHandle* h, double tolerance) {
+  if (h == nullptr || !std::isfinite(tolerance) || tolerance < 0.0) {
+    return nullptr;
+  }
+  Manifold* result = nullptr;
+  try {
+    result = new Manifold(as_inner(h)->Simplify(tolerance));
+    if (result->Status() != Manifold::Error::NoError) {
+      delete result;
+      return nullptr;
+    }
+    return as_handle(result);
+  } catch (const std::exception&) {
+    delete result;
+    return nullptr;
+  } catch (...) {
+    delete result;
+    return nullptr;
+  }
+}
+
 int mglue_to_stl(const ManifoldHandle* h, uint8_t** out_ptr,
                  size_t* out_len) {
   if (h == nullptr || out_ptr == nullptr || out_len == nullptr) {
