@@ -932,9 +932,9 @@ fn emit_marching_tetrahedra(
                             .max(pa[2].abs())
                             .max(pb[0].abs())
                             .max(pb[1].abs())
-                            .max(pb[2].abs())
-                            .max(1.0);
-                        let ulp_f32 = f64::from(f32::EPSILON) * max_coord;
+                            .max(pb[2].abs());
+                        let ulp_f32 = (f64::from(f32::EPSILON) * max_coord)
+                            .max(f64::from(f32::MIN_POSITIVE));
                         let t_min = (2e-4_f64.max(16.0 * ulp_f32 / edge_len))
                             .min(alpha)
                             .min(0.05);

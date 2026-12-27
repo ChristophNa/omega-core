@@ -1941,8 +1941,13 @@ mod tests {
         let y = new_y();
         let z = new_z();
         let r2 = tree_add(tree_add(tree_square(x), tree_square(y)), tree_square(z));
-        let radius_name = CString::new("r").unwrap();
-        let r = new_input(radius_name.into_raw(), 5.0);
+        let c_name = unsafe {
+            let ptr = libc::malloc(2) as *mut c_char;
+            assert!(!ptr.is_null());
+            std::ptr::copy_nonoverlapping(b"r\0".as_ptr().cast(), ptr, 2);
+            ptr
+        };
+        let r = new_input(c_name, 5.0);
         let sphere = tree_sub(tree_sqrt(r2), r);
         let canvas_index = build_canvas(sphere);
 
