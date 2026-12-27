@@ -28,15 +28,17 @@ type Output struct {
 type Option func(*options)
 
 type options struct {
-	subdivision int
-	bbox        [6]float32
-	hasBbox     bool
-	padCells    int
-	algo        string
-	time        float64
-	meshOracles []meshasset.MeshSdfOracle
-	vdbOracles  []meshasset.VdbOracle
-	progressFn  progress.Callback
+	subdivision    int
+	bbox           [6]float32
+	hasBbox        bool
+	padCells       int
+	algo           string
+	simplifyTol    float64
+	hasSimplifyTol bool
+	time           float64
+	meshOracles    []meshasset.MeshSdfOracle
+	vdbOracles     []meshasset.VdbOracle
+	progressFn     progress.Callback
 	// bodies, when set, is the 1-based returns MeshBodies meshes (WithBodies).
 	bodies map[int]bool
 	// coatings and relief move each surface by its materials' coatings (their
@@ -154,10 +156,21 @@ func WithBboxPadCells(cells int) Option {
 	}
 }
 
-// WithAlgorithm selects the polygonization algorithm ("mdc-repair", "mdc", "marching-cubes", or "simplex").
+// WithAlgorithm selects the polygonization algorithm ("simplex", "mdc-repair", "mdc", or "marching-cubes").
 func WithAlgorithm(algo string) Option {
 	return func(o *options) {
 		o.algo = algo
+	}
+}
+
+// WithSimplifyTolerance configures post-meshing QEM decimation for the "simplex"
+// algorithm. A positive value sets the maximum RMS plane error in world units (mm);
+// 0 disables decimation and returns the raw simplex mesh; negative values select
+// the automatic cell-scaled default. Ignored by non-simplex algorithms.
+func WithSimplifyTolerance(tol float64) Option {
+	return func(o *options) {
+		o.simplifyTol = tol
+		o.hasSimplifyTol = true
 	}
 }
 
@@ -353,8 +366,12 @@ func Mesh(prog *program.Program, opts ...Option) ([]byte, error) {
 			}
 			treeIndices = clipped
 		}
-		stlBytes, err = fidget.GenerateSTL(treeIndices, o.subdivision, fidget.PadBbox(o.bbox, o.subdivision, o.padCells),
-			o.algo, internalProgress)
+		simplifyTol := fidget.SimplexSimplifyAuto
+		if o.hasSimplifyTol {
+			simplifyTol = o.simplifyTol
+		}
+		stlBytes, err = fidget.GenerateSTLWithSimplify(treeIndices, o.subdivision, fidget.PadBbox(o.bbox, o.subdivision, o.padCells),
+			o.algo, simplifyTol, internalProgress)
 		return err
 	}
 	if o.coatings || o.relief {

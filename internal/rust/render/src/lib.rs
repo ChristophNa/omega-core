@@ -22,7 +22,10 @@ use fidget::{
     Context,
 };
 use fidget_mesh::{
-    simplex::{SimplexGrid, SimplexSettings, MAX_SIMPLEX_DEPTH},
+    simplex::{
+        decimate_mesh, DecimateSettings, SimplexGrid, SimplexSettings,
+        DEFAULT_DECIMATE_TOLERANCE_FRAC, MAX_SIMPLEX_DEPTH,
+    },
     Octree, Settings as MeshSettings,
 };
 use serde::{Deserialize, Serialize};
@@ -555,6 +558,7 @@ fn canvas_mesh_stl_inner(
 /// `depth` controls the uniform octree depth (`0..=MAX_SIMPLEX_DEPTH`).
 /// `bbox` is the world-space meshing region as 6 floats:
 /// `xmin, ymin, zmin, xmax, ymax, zmax`.
+/// Uses the default cell-scaled post-meshing QEM decimation tolerance.
 /// Returns binary STL data.
 #[no_mangle]
 pub extern "C" fn canvas_mesh_stl_simplex(
@@ -568,12 +572,45 @@ pub extern "C" fn canvas_mesh_stl_simplex(
     bbox_max_z: f32,
     progress_cb: ProgressCallback,
 ) -> RenderResult {
+    canvas_mesh_stl_simplex_with_tolerance(
+        canvas_index,
+        depth,
+        bbox_min_x,
+        bbox_min_y,
+        bbox_min_z,
+        bbox_max_x,
+        bbox_max_y,
+        bbox_max_z,
+        -1.0,
+        progress_cb,
+    )
+}
+
+/// Like [`canvas_mesh_stl_simplex`], with an explicit post-meshing QEM
+/// decimation tolerance `simplify_tol` in world units:
+/// - `< 0.0`: automatic cell-scaled default (`DEFAULT_DECIMATE_TOLERANCE_FRAC * min_cell_extent`).
+/// - `== 0.0`: disabled (returns raw undecimated simplex mesh).
+/// - `> 0.0`: explicit maximum RMS plane error in world units.
+#[no_mangle]
+pub extern "C" fn canvas_mesh_stl_simplex_with_tolerance(
+    canvas_index: u64,
+    depth: c_int,
+    bbox_min_x: f32,
+    bbox_min_y: f32,
+    bbox_min_z: f32,
+    bbox_max_x: f32,
+    bbox_max_y: f32,
+    bbox_max_z: f32,
+    simplify_tol: f64,
+    progress_cb: ProgressCallback,
+) -> RenderResult {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         canvas_mesh_stl_simplex_inner(
             canvas_index,
             depth,
             [bbox_min_x, bbox_min_y, bbox_min_z],
             [bbox_max_x, bbox_max_y, bbox_max_z],
+            simplify_tol,
             progress_cb,
         )
     })) {
@@ -587,9 +624,13 @@ fn canvas_mesh_stl_simplex_inner(
     depth: c_int,
     bbox_min: [f32; 3],
     bbox_max: [f32; 3],
+    simplify_tol: f64,
     progress_cb: ProgressCallback,
 ) -> RenderResult {
     if depth < 0 || depth > MAX_SIMPLEX_DEPTH as c_int {
+        return build_render_error(-20);
+    }
+    if simplify_tol.is_nan() || simplify_tol.is_infinite() {
         return build_render_error(-20);
     }
 
@@ -618,7 +659,7 @@ fn canvas_mesh_stl_simplex_inner(
     let world_to_model = world_to_model_from_bbox(bbox_min, bbox_max);
 
     // Phase signals: progress_cb(phase, 0) where total=0 means "phase indicator".
-    // Phase 1 = building simplex grid, 2 = extracting simplex mesh,
+    // Phase 1 = building simplex grid, 2 = extracting & decimating simplex mesh,
     // 3 = writing STL, 4 = done.
     progress_cb(1, 0);
 
@@ -642,7 +683,7 @@ fn canvas_mesh_stl_simplex_inner(
     // matching canvas_mesh_stl.
     let use_vm = ctx.contains_mesh_oracle(node);
     let build_err_code = if shape_vars.is_empty() { -23 } else { -24 };
-    let mesh = if use_vm {
+    let (mut mesh, mean_cell_extent) = if use_vm {
         let shape = match VmShape::new(ctx, node) {
             Ok(s) => s,
             Err(_) => return build_render_error(-20),
@@ -655,8 +696,11 @@ fn canvas_mesh_stl_simplex_inner(
             Some(g) => g,
             None => return build_render_error(build_err_code),
         };
+        let cell_h = grid.mean_cell_extent();
         progress_cb(2, 0);
-        grid.extract_mesh(&bound, settings.threads)
+        let m = grid.extract_mesh(&bound, settings.threads);
+        drop(grid);
+        (m, cell_h)
     } else {
         let shape = match fidget::jit::JitShape::new(ctx, node) {
             Ok(s) => s,
@@ -670,9 +714,25 @@ fn canvas_mesh_stl_simplex_inner(
             Some(g) => g,
             None => return build_render_error(build_err_code),
         };
+        let cell_h = grid.mean_cell_extent();
         progress_cb(2, 0);
-        grid.extract_mesh(&bound, settings.threads)
+        let m = grid.extract_mesh(&bound, settings.threads);
+        drop(grid);
+        (m, cell_h)
     };
+
+    let max_error = if simplify_tol < 0.0 {
+        DEFAULT_DECIMATE_TOLERANCE_FRAC * mean_cell_extent
+    } else {
+        simplify_tol
+    };
+    if max_error > 0.0 && max_error.is_finite() {
+        let dec_settings = DecimateSettings {
+            max_error,
+            ..Default::default()
+        };
+        decimate_mesh(&mut mesh, &dec_settings);
+    }
 
     progress_cb(3, 0);
     let mut stl_bytes: Vec<u8> = Vec::new();
@@ -2088,5 +2148,50 @@ mod tests {
         );
         assert_eq!(bad_canvas.code, -20);
         render_result_free(bad_canvas);
+
+        let nan_tol = canvas_mesh_stl_simplex_with_tolerance(
+            canvas_index, 3, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, f64::NAN, noop_progress,
+        );
+        assert_eq!(nan_tol.code, -20);
+        render_result_free(nan_tol);
+
+        let inf_tol = canvas_mesh_stl_simplex_with_tolerance(
+            canvas_index, 3, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, f64::INFINITY, noop_progress,
+        );
+        assert_eq!(inf_tol.code, -20);
+        render_result_free(inf_tol);
+    }
+
+    #[test]
+    fn ffi_canvas_mesh_stl_simplex_with_tolerance_controls_decimation() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear();
+        let x = new_x();
+        let y = new_y();
+        let z = new_z();
+        let half = new_const(5.0);
+        let cube = tree_sub(tree_max(tree_max(tree_abs(x), tree_abs(y)), tree_abs(z)), half);
+        let canvas_index = build_canvas(cube);
+
+        // Raw output (tolerance == 0.0) keeps dense 48-tet triangulation.
+        let raw = canvas_mesh_stl_simplex_with_tolerance(
+            canvas_index, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, 0.0, noop_progress,
+        );
+        assert_eq!(raw.code, 0);
+        let raw_bytes = unsafe { std::slice::from_raw_parts(raw.data, raw.len) };
+        let raw_tris = u32::from_le_bytes(raw_bytes[80..84].try_into().unwrap());
+        render_result_free(raw);
+
+        // Auto decimation (tolerance < 0.0) collapses flat cube faces to 12 tris.
+        let dec = canvas_mesh_stl_simplex_with_tolerance(
+            canvas_index, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, -1.0, noop_progress,
+        );
+        assert_eq!(dec.code, 0);
+        let dec_bytes = unsafe { std::slice::from_raw_parts(dec.data, dec.len) };
+        let dec_tris = u32::from_le_bytes(dec_bytes[80..84].try_into().unwrap());
+        render_result_free(dec);
+
+        assert!(raw_tris > 1000, "expected dense raw cube mesh, got {raw_tris}");
+        assert_eq!(dec_tris, 12, "expected decimated cube to collapse to 12 tris, got {dec_tris}");
     }
 }
