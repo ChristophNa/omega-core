@@ -21,7 +21,10 @@ use fidget::{
     vm::VmShape,
     Context,
 };
-use fidget_mesh::{Octree, Settings as MeshSettings};
+use fidget_mesh::{
+    simplex::{SimplexGrid, SimplexSettings, MAX_SIMPLEX_DEPTH},
+    Octree, Settings as MeshSettings,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -534,6 +537,146 @@ fn canvas_mesh_stl_inner(
     progress_cb(3, 0);
     let mut stl_bytes: Vec<u8> = Vec::new();
     if let Err(_) = mesh.write_stl(&mut stl_bytes) {
+        return build_render_error(-21);
+    }
+
+    if stl_bytes.is_empty() {
+        return build_render_error(-22);
+    }
+
+    progress_cb(4, 0);
+    build_render_result(stl_bytes)
+}
+
+/// Generate an STL mesh using the Quality-Guarded Simplex Mesher
+/// (bounded QEF, uniform-depth halo octree, 48-tet marching, and unified
+/// `ON == IN` Shewchuk snapping).
+///
+/// `depth` controls the uniform octree depth (`0..=MAX_SIMPLEX_DEPTH`).
+/// `bbox` is the world-space meshing region as 6 floats:
+/// `xmin, ymin, zmin, xmax, ymax, zmax`.
+/// Returns binary STL data.
+#[no_mangle]
+pub extern "C" fn canvas_mesh_stl_simplex(
+    canvas_index: u64,
+    depth: c_int,
+    bbox_min_x: f32,
+    bbox_min_y: f32,
+    bbox_min_z: f32,
+    bbox_max_x: f32,
+    bbox_max_y: f32,
+    bbox_max_z: f32,
+    progress_cb: ProgressCallback,
+) -> RenderResult {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        canvas_mesh_stl_simplex_inner(
+            canvas_index,
+            depth,
+            [bbox_min_x, bbox_min_y, bbox_min_z],
+            [bbox_max_x, bbox_max_y, bbox_max_z],
+            progress_cb,
+        )
+    })) {
+        Ok(result) => result,
+        Err(_) => build_render_error(-25), // panic during meshing
+    }
+}
+
+fn canvas_mesh_stl_simplex_inner(
+    canvas_index: u64,
+    depth: c_int,
+    bbox_min: [f32; 3],
+    bbox_max: [f32; 3],
+    progress_cb: ProgressCallback,
+) -> RenderResult {
+    if depth < 0 || depth > MAX_SIMPLEX_DEPTH as c_int {
+        return build_render_error(-20);
+    }
+
+    let canvases = CANVASES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(canvas) = canvases.get(canvas_index as usize) else {
+        return build_render_error(-20);
+    };
+
+    let trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let ctx = &canvas.ctx;
+    let node = canvas.node.clone();
+
+    let input_values = INPUT_VALUES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut shape_vars = ShapeVars::<f32>::new();
+    for (tree_index, value) in input_values.iter() {
+        let tree = &trees[*tree_index];
+        if let Some(var) = tree.var() {
+            if let Some(index) = var.index() {
+                shape_vars.insert(index, *value as f32);
+            }
+        }
+    }
+
+    let world_to_model = world_to_model_from_bbox(bbox_min, bbox_max);
+
+    // Phase signals: progress_cb(phase, 0) where total=0 means "phase indicator".
+    // Phase 1 = building simplex grid, 2 = extracting simplex mesh,
+    // 3 = writing STL, 4 = done.
+    progress_cb(1, 0);
+
+    let grid_progress: fidget_mesh::ProgressSink = std::sync::Arc::new(
+        move |completed: u32, total: u32| {
+            if total > 0 {
+                progress_cb(completed, total);
+            }
+        },
+    );
+
+    let settings = SimplexSettings {
+        depth: depth as u8,
+        world_to_model,
+        progress: Some(grid_progress),
+        ..Default::default()
+    };
+
+    // Programs containing bvhSdf / vdbSdf cannot be JIT-compiled (the host-callback
+    // oracle has no native instruction sequence). Route them through VmShape,
+    // matching canvas_mesh_stl.
+    let use_vm = ctx.contains_mesh_oracle(node);
+    let build_err_code = if shape_vars.is_empty() { -23 } else { -24 };
+    let mesh = if use_vm {
+        let shape = match VmShape::new(ctx, node) {
+            Ok(s) => s,
+            Err(_) => return build_render_error(-20),
+        };
+        let bound = match shape.bind(&shape_vars) {
+            Ok(b) => b,
+            Err(_) => return build_render_error(build_err_code),
+        };
+        let grid = match SimplexGrid::build(&bound, &settings) {
+            Some(g) => g,
+            None => return build_render_error(build_err_code),
+        };
+        progress_cb(2, 0);
+        grid.extract_mesh(&bound, settings.threads)
+    } else {
+        let shape = match fidget::jit::JitShape::new(ctx, node) {
+            Ok(s) => s,
+            Err(_) => return build_render_error(-20),
+        };
+        let bound = match shape.bind(&shape_vars) {
+            Ok(b) => b,
+            Err(_) => return build_render_error(build_err_code),
+        };
+        let grid = match SimplexGrid::build(&bound, &settings) {
+            Some(g) => g,
+            None => return build_render_error(build_err_code),
+        };
+        progress_cb(2, 0);
+        grid.extract_mesh(&bound, settings.threads)
+    };
+
+    progress_cb(3, 0);
+    let mut stl_bytes: Vec<u8> = Vec::new();
+    if mesh.write_stl(&mut stl_bytes).is_err() {
         return build_render_error(-21);
     }
 
@@ -1561,7 +1704,17 @@ mod tests {
     use super::*;
     use crate::vdb_oracle::{register_vdb_oracle, tree_vdb_oracle, VDB_ASSET_BIT};
 
+    static FFI_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    static PHASE_LOG: LazyLock<Mutex<Vec<(u32, u32)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
     extern "C" fn noop_progress(_completed: u32, _total: u32) {}
+
+    extern "C" fn record_progress(completed: u32, total: u32) {
+        PHASE_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((completed, total));
+    }
 
     /// End-to-end FFI test that mimics the canvas → fidget pipeline:
     ///
@@ -1579,6 +1732,7 @@ mod tests {
     /// registered and the tree containing a `MeshOracle` op.
     #[test]
     fn ffi_canvas_mesh_stl_meshes_vdb_subtree() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Same cube vertex/triangle data the vdb_oracle tests use.
         let verts: Vec<f32> = vec![
             -1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0,
@@ -1645,6 +1799,7 @@ mod tests {
     /// each time.
     #[test]
     fn vdb_oracle_persists_across_clear() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use fidget::mesh_oracle;
 
         let verts: Vec<f32> = vec![
@@ -1771,5 +1926,162 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ffi_canvas_mesh_stl_simplex_analytical_and_progress() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        PHASE_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+
+        clear();
+        let x = new_x();
+        let y = new_y();
+        let z = new_z();
+        let r2 = tree_add(tree_add(tree_square(x), tree_square(y)), tree_square(z));
+        let radius_name = CString::new("r").unwrap();
+        let r = new_input(radius_name.into_raw(), 5.0);
+        let sphere = tree_sub(tree_sqrt(r2), r);
+        let canvas_index = build_canvas(sphere);
+
+        let result = canvas_mesh_stl_simplex(
+            canvas_index,
+            5,
+            -8.0, -8.0, -8.0,
+            8.0, 8.0, 8.0,
+            record_progress,
+        );
+        assert_eq!(
+            result.code, 0,
+            "canvas_mesh_stl_simplex returned error code {}",
+            result.code
+        );
+        assert!(result.len > 84, "expected non-empty STL, got {} bytes", result.len);
+
+        // Verify signed volume from binary STL matches 4/3 * pi * 5^3.
+        let bytes = unsafe { std::slice::from_raw_parts(result.data, result.len) };
+        let tri_count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+        assert!(tri_count > 100, "expected >100 triangles, got {tri_count}");
+        assert_eq!(bytes.len(), 84 + tri_count * 50);
+        let mut vol6 = 0.0f64;
+        for i in 0..tri_count {
+            let off = 84 + i * 50 + 12;
+            let read_v = |v_idx: usize| -> [f64; 3] {
+                let base = off + v_idx * 12;
+                [
+                    f64::from(f32::from_le_bytes(bytes[base..base + 4].try_into().unwrap())),
+                    f64::from(f32::from_le_bytes(bytes[base + 4..base + 8].try_into().unwrap())),
+                    f64::from(f32::from_le_bytes(bytes[base + 8..base + 12].try_into().unwrap())),
+                ]
+            };
+            let a = read_v(0);
+            let b = read_v(1);
+            let c = read_v(2);
+            vol6 += a[0] * (b[1] * c[2] - b[2] * c[1])
+                - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+        let vol = vol6 / 6.0;
+        let expected = (4.0 / 3.0) * std::f64::consts::PI * 125.0;
+        let rel_err = (vol - expected).abs() / expected;
+        assert!(
+            rel_err < 1e-2,
+            "simplex sphere volume mismatch: got {vol}, expected {expected} (rel_err={rel_err:.4e})"
+        );
+        render_result_free(result);
+
+        // Verify phase indicators 1, 2, 3, 4 were emitted in order.
+        let phases: Vec<u32> = PHASE_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|&&(_, total)| total == 0)
+            .map(|&(phase, _)| phase)
+            .collect();
+        assert_eq!(phases, vec![1, 2, 3, 4], "unexpected simplex progress phases: {phases:?}");
+    }
+
+    #[test]
+    fn ffi_canvas_mesh_stl_simplex_meshes_vdb_subtree() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let verts: Vec<f32> = vec![
+            -1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0,
+            -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0,
+        ];
+        let tris: Vec<u32> = vec![
+            0, 2, 1, 0, 3, 2,
+            4, 5, 6, 4, 6, 7,
+            0, 1, 5, 0, 5, 4,
+            3, 7, 6, 3, 6, 2,
+            0, 4, 7, 0, 7, 3,
+            1, 2, 6, 1, 6, 5,
+        ];
+
+        let asset_id: u32 = 193;
+        unsafe {
+            let rc = register_vdb_oracle(
+                asset_id,
+                verts.as_ptr(),
+                verts.len() / 3,
+                tris.as_ptr(),
+                tris.len() / 3,
+                0.05,
+                3.0,
+            );
+            assert_eq!(rc, 0, "register_vdb_oracle failed");
+        }
+
+        clear();
+        let tree_index = tree_vdb_oracle(asset_id);
+        let canvas_index = build_canvas(tree_index);
+
+        let result = canvas_mesh_stl_simplex(
+            canvas_index,
+            5,
+            -4.0, -4.0, -4.0,
+            4.0, 4.0, 4.0,
+            noop_progress,
+        );
+        assert_eq!(
+            result.code, 0,
+            "canvas_mesh_stl_simplex returned error code {}",
+            result.code
+        );
+        assert!(
+            result.len > 84,
+            "STL too small ({}); empty mesh — vdbSdf surface wasn't found",
+            result.len
+        );
+        render_result_free(result);
+    }
+
+    #[test]
+    fn ffi_canvas_mesh_stl_simplex_rejects_invalid_args() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear();
+        let canvas_index = build_canvas(new_x());
+
+        let neg_depth = canvas_mesh_stl_simplex(
+            canvas_index, -1, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, noop_progress,
+        );
+        assert_eq!(neg_depth.code, -20);
+        render_result_free(neg_depth);
+
+        let huge_depth = canvas_mesh_stl_simplex(
+            canvas_index,
+            MAX_SIMPLEX_DEPTH as c_int + 1,
+            -1.0, -1.0, -1.0, 1.0, 1.0, 1.0,
+            noop_progress,
+        );
+        assert_eq!(huge_depth.code, -20);
+        render_result_free(huge_depth);
+
+        let bad_canvas = canvas_mesh_stl_simplex(
+            999_999, 3, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, noop_progress,
+        );
+        assert_eq!(bad_canvas.code, -20);
+        render_result_free(bad_canvas);
     }
 }
