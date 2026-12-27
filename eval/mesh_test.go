@@ -236,3 +236,48 @@ func TestMeshBodiesAndRegion_MDCRepair(t *testing.T) {
 		assert.Equal(t, len(n.positions), len(n.normals), "%s has a normal per vertex", n.name)
 	}
 }
+
+// Default empty Algorithm uses simplex with auto-decimation; SimplifyTolerance
+// == 0 produces the raw undecimated mesh and invalid values are rejected.
+func TestMeshBall_DefaultSimplexAndSimplifyTolerance(t *testing.T) {
+	e := eval.New(&source.MockManager{}, nil)
+
+	var decBuf bytes.Buffer
+	decRes, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &decBuf, eval.MeshOptions{Subdivision: 6})
+	require.NoError(t, err)
+	require.Len(t, decRes.Bodies, 1)
+	body := decRes.Bodies[0]
+	assert.Equal(t, "ball", body.Name)
+	assert.Equal(t, 0, body.OpenEdges)
+	assert.Equal(t, 0, body.NonManifoldEdges)
+	exact := 4 * math.Pi * 125 / 3
+	assert.True(t, math.Abs(body.VolumeMm3-exact) <= 0.02*exact, "mesh volume %g, want %g within 2%%", body.VolumeMm3, exact)
+
+	nodes := readGLBNodes(t, decBuf.Bytes())
+	require.Len(t, nodes, 1)
+	require.Equal(t, len(nodes[0].positions), len(nodes[0].normals), "a normal per vertex")
+
+	rawTol := 0.0
+	var rawBuf bytes.Buffer
+	rawRes, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &rawBuf, eval.MeshOptions{
+		Subdivision:       6,
+		SimplifyTolerance: &rawTol,
+	})
+	require.NoError(t, err)
+	require.Len(t, rawRes.Bodies, 1)
+	assert.Equal(t, 0, rawRes.Bodies[0].OpenEdges)
+	assert.Equal(t, 0, rawRes.Bodies[0].NonManifoldEdges)
+	assert.True(t, rawRes.Bodies[0].Triangles > body.Triangles,
+		"raw undecimated simplex (%d tris) should have more triangles than auto-decimated (%d tris)",
+		rawRes.Bodies[0].Triangles, body.Triangles)
+
+	for _, bad := range []float64{-0.1, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		tol := bad
+		var errBuf bytes.Buffer
+		_, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &errBuf, eval.MeshOptions{
+			Subdivision:       6,
+			SimplifyTolerance: &tol,
+		})
+		assert.Error(t, err, "expected error for SimplifyTolerance=%g", bad)
+	}
+}

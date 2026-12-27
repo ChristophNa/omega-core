@@ -588,7 +588,7 @@ pub extern "C" fn canvas_mesh_stl_simplex(
 
 /// Like [`canvas_mesh_stl_simplex`], with an explicit post-meshing QEM
 /// decimation tolerance `simplify_tol` in world units:
-/// - `< 0.0`: automatic cell-scaled default (`DEFAULT_DECIMATE_TOLERANCE_FRAC * min_cell_extent`).
+/// - `< 0.0`: automatic cell-scaled default (`DEFAULT_DECIMATE_TOLERANCE_FRAC * mean_cell_extent`).
 /// - `== 0.0`: disabled (returns raw undecimated simplex mesh).
 /// - `> 0.0`: explicit maximum RMS plane error in world units.
 #[no_mangle]

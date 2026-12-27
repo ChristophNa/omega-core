@@ -26,6 +26,14 @@
 //!      positive finite `f32` cross-product norm squared).
 //!   4. **Exact 3D non-intersection** via the dynamic AABB BVH and exact
 //!      Shewchuk `orient3d` predicates on quantized `f32` coordinates.
+//!
+//! ## References
+//!
+//! - Michael Garland and Paul S. Heckbert, *"Surface Simplification Using
+//!   Quadric Error Metrics"*, Proceedings of SIGGRAPH 1997, pp. 209–216, 1997.
+//! - Jonathan Richard Shewchuk, *"Adaptive Precision Floating-Point Arithmetic
+//!   and Fast Robust Geometric Predicates"*, Discrete & Computational
+//!   Geometry, 18(3):305–363, 1997.
 
 use crate::Mesh;
 use nalgebra::{Matrix3, SymmetricEigen, Vector3};
@@ -1699,12 +1707,15 @@ impl Decimator {
             return false;
         };
 
-        // Precompute incident plane normals and pre-collapse minimum quality
-        // once (avoids 3× redundant normal/sqrt computations across candidates).
+        // Precompute incident plane normals and per-star pre-collapse minimum
+        // quality once (avoids 3× redundant normal/sqrt computations across
+        // candidates and ensures single-sided collapses compare quality only
+        // against the star that actually moves).
         self.star_planes.clear();
         self.star_u_old.clear();
         self.star_v_old.clear();
-        let mut min_q_before = 1.0f64;
+        let mut min_q_before_u = 1.0f64;
+        let mut min_q_before_v = 1.0f64;
         for &ti in &self.star_u {
             let t = self.tris[ti as usize];
             let pa = self.verts[t[0] as usize];
@@ -1715,7 +1726,7 @@ impl Decimator {
             ) {
                 self.star_planes.push((n, pa));
                 if ti != t0 && ti != t1 {
-                    min_q_before = min_q_before.min(q);
+                    min_q_before_u = min_q_before_u.min(q);
                     self.star_u_old.push((ti, n));
                 }
             } else if ti != t0 && ti != t1 {
@@ -1734,7 +1745,7 @@ impl Decimator {
                 self.verts[t[2] as usize],
             ) {
                 self.star_planes.push((n, pa));
-                min_q_before = min_q_before.min(q);
+                min_q_before_v = min_q_before_v.min(q);
                 self.star_v_old.push((ti, n));
             } else {
                 return false;
@@ -1822,6 +1833,12 @@ impl Decimator {
             if !geom_ok {
                 continue;
             }
+            let min_q_before = match (check_u, check_v) {
+                (true, true) => min_q_before_u.min(min_q_before_v),
+                (true, false) => min_q_before_u,
+                (false, true) => min_q_before_v,
+                (false, false) => 1.0,
+            };
             if min_q_after < settings.min_triangle_quality && min_q_after < min_q_before {
                 continue;
             }
