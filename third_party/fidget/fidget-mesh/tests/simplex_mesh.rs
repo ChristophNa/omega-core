@@ -365,9 +365,23 @@ fn tilted_wedge_tree(
     wedge
 }
 
-/// Exact plane-intersection distance to the tilted wedge surface in `f64`
-/// (equals exact Euclidean distance on every face and upper-bounds by at most
-/// a small factor near sharp corners; equals `0` iff on the exact surface).
+/// Shortest Euclidean distance from 2D point `p` to segment `a -> b`.
+fn point_segment_dist_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let ap = [p[0] - a[0], p[1] - a[1]];
+    let len_sq = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len_sq > 0.0 {
+        ((ap[0] * ab[0] + ap[1] * ab[1]) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = p[0] - (a[0] + t * ab[0]);
+    let dy = p[1] - (a[1] + t * ab[1]);
+    dx.hypot(dy)
+}
+
+/// Exact Euclidean distance from point `p` to the surface of the tilted wedge
+/// (`2D convex triangle/trapezoid cross-section` extruded over `|rz| <= 5.0`).
 fn tilted_wedge_surface_dist(
     p: [f64; 3],
     angle_deg: f64,
@@ -379,15 +393,47 @@ fn tilted_wedge_surface_dist(
     let ry = m[(1, 0)] * p[0] + m[(1, 1)] * p[1] + m[(1, 2)] * p[2];
     let rz = m[(2, 0)] * p[0] + m[(2, 1)] * p[1] + m[(2, 2)] * p[2];
     let half = (0.5 * angle_deg).to_radians();
+
+    // Classify 2D containment against the exact halfspace inequalities.
     let top = (rx - 6.0) * half.sin() + ry * half.cos();
     let bot = (rx - 6.0) * half.sin() - ry * half.cos();
     let back = -rx - 6.0;
-    let z_slab = rz.abs() - 5.0;
-    let mut d = top.max(bot).max(back).max(z_slab);
-    if let Some(cx) = cut_x {
-        d = d.max(rx - cx);
-    }
-    d.abs()
+    let inside_2d = top <= 0.0
+        && bot <= 0.0
+        && back <= 0.0
+        && cut_x.is_none_or(|cx| rx - cx <= 0.0);
+
+    // Exact Euclidean distance to the 2D polygon boundary in (rx, ry).
+    let w_back = 12.0 * half.tan();
+    let q = [rx, ry];
+    let min_edge_dist = if let Some(cx) = cut_x {
+        let w_front = (6.0 - cx) * half.tan();
+        let poly = [
+            [-6.0, -w_back],
+            [cx, -w_front],
+            [cx, w_front],
+            [-6.0, w_back],
+        ];
+        (0..4)
+            .map(|i| point_segment_dist_2d(q, poly[i], poly[(i + 1) % 4]))
+            .fold(f64::INFINITY, f64::min)
+    } else {
+        let poly = [[-6.0, -w_back], [6.0, 0.0], [-6.0, w_back]];
+        (0..3)
+            .map(|i| point_segment_dist_2d(q, poly[i], poly[(i + 1) % 3]))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let sd_2d = if inside_2d {
+        -min_edge_dist
+    } else {
+        min_edge_dist
+    };
+
+    // Exact 3D extrusion SDF for P x [-5, 5].
+    let dz = rz.abs() - 5.0;
+    let outside = sd_2d.max(0.0).hypot(dz.max(0.0));
+    let inside = sd_2d.max(dz).min(0.0);
+    (outside + inside).abs()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -519,6 +565,27 @@ fn simplex_mesh_tilted_wedges_60_30_10_5_and_cut() {
     let rot = Rotation3::from_euler_angles(0.22, -0.35, 0.19);
     let bbox = world_to_model_from_bbox([-16.0, -16.0, -16.0], [16.0, 16.0, 16.0]);
     let cell_h = 1.0f64;
+
+    // Sanity-check that `tilted_wedge_surface_dist` computes exact Euclidean
+    // distance even outside the 5-degree apex (where halfspace max would
+    // underestimate by 1 / sin(2.5 deg) ~= 22.9x).
+    let apex_out_local = Vector3::new(6.01f64, 0.0, 0.0);
+    let apex_out_world = rot
+        .matrix()
+        .cast::<f64>()
+        .try_inverse()
+        .expect("rotation matrix is invertible")
+        * apex_out_local;
+    let apex_dist = tilted_wedge_surface_dist(
+        [apex_out_world.x, apex_out_world.y, apex_out_world.z],
+        5.0,
+        &rot,
+        None,
+    );
+    assert!(
+        (apex_dist - 0.01).abs() < 1e-12,
+        "expected exact Euclidean apex dist 0.01, got {apex_dist}"
+    );
 
     let cases: &[(&str, f32, Option<f32>, f64)] = &[
         ("wedge60", 60.0, None, 2e-3),
