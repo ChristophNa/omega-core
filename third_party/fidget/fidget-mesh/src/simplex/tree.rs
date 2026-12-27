@@ -759,6 +759,24 @@ impl SimplexGrid {
         self.snap_alpha
     }
 
+    /// Returns the minimum physical cell edge length at this grid's depth.
+    #[inline]
+    pub fn min_cell_extent(&self) -> f64 {
+        TransformFrame::from_matrix(&self.world_to_model, self.depth).min_cell_extent
+    }
+
+    /// Returns the geometric-mean physical cell edge length
+    /// `(h_x * h_y * h_z)^(1/3)` at this grid's depth.
+    ///
+    /// Equals [`Self::min_cell_extent`] on isotropic grids and provides a
+    /// balanced characteristic cell size on anisotropic bounding boxes.
+    #[inline]
+    pub fn mean_cell_extent(&self) -> f64 {
+        let frame = TransformFrame::from_matrix(&self.world_to_model, self.depth);
+        let cell_h = 2.0 / ((1u64 << self.depth) as f64);
+        (frame.axis_scale[0] * frame.axis_scale[1] * frame.axis_scale[2]).cbrt() * cell_h
+    }
+
     /// Returns all shared scaffold vertices in deterministic `(kz, ky, kx)`
     /// order.
     #[inline]

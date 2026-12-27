@@ -11,10 +11,16 @@
 //!   extraction with exact `f64` edge root-finding and Invariant 2 unified
 //!   `ON ≡ IN` near-vertex surface snapping.
 
+pub mod decimate;
 mod mesher;
 pub mod qef;
 pub mod tree;
 
+pub use decimate::{
+    DEFAULT_DECIMATE_TOLERANCE_FRAC, DEFAULT_MIN_NORMAL_COS,
+    DEFAULT_MIN_TRIANGLE_QUALITY, DecimateSettings, DecimateStats,
+    decimate_mesh,
+};
 pub use qef::{QefSolution, SimplexQef};
 pub use tree::{
     CellKind, DEFAULT_MARGIN_MU, DEFAULT_SNAP_ALPHA, MAX_SIMPLEX_DEPTH,
