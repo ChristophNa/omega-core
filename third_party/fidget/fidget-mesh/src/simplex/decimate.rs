@@ -1,31 +1,42 @@
 //! Topology-preserving, normal-preserving, exact-crossing-guarded QEM
-//! edge-collapse decimation for [`Mesh`].
+//! edge-collapse decimation and `grad_f`-guided edge flipping for [`Mesh`].
 //!
 //! The Quality-Guarded Simplex Mesher intentionally disables octree cell
 //! merging to avoid rim folds, leaving flat and gently curved regions with
-//! ~10–20× more raw triangles than merged Dual Contouring. This pass collapses
-//! redundant edges directly on the extracted [`Mesh`] in two stages:
+//! ~10–20× more raw triangles than merged Dual Contouring. This pass refines
+//! and coarsens the extracted [`Mesh`] in four stages:
 //!
 //! - **Stage 1 (Exact Zero-Sweep Planar & Crease Collapse)**: collapses
-//!   half-edges `v -> u` (without moving `u`) where `pos[u]` lies *exactly* in
-//!   the plane of every triangle in `star(v)` (`orient3d == 0` in exact
-//!   Shewchuk arithmetic) and every surviving triangle keeps its exact plane
-//!   orientation (`dot(n_old, n_new) > 0.999`). Because every swept
-//!   tetrahedron has exact zero volume and no triangle folds over, the
-//!   collapsed star covers the exact same 3D surface footprint without needing
-//!   a BVH query—collapsing flat faces and straight creases in milliseconds
-//!   before the BVH is even allocated.
-//! - **Stage 2 (Curved QEM Collapse with Dynamic BVH + Exact Crossing Guard)**:
-//!   compacts the surviving mesh, builds a balanced dynamic AABB BVH with
-//!   per-axis tight fattening, and collapses remaining edges up to `max_error`
-//!   using Garland-Heckbert area-weighted `f64` quadrics while enforcing:
+//!   half-edges `dead -> keep` (without moving `keep`) where `pos[keep]` lies
+//!   *exactly* in the plane of every triangle in `star(dead)` (`orient3d == 0`
+//!   in exact Shewchuk arithmetic), every surviving triangle keeps its exact
+//!   plane orientation (`dot(n_old, n_new) > 0.999`), and `keep`'s valence
+//!   stays capped (`<= 12`) to prevent high-valence star-hub fans.
+//! - **Stage 1b (Pre-QEM `grad_f`-Guided, Crossing-Guarded Edge Flips)**:
+//!   bulk-evaluates `GradSliceEval` (`grad_f` and `f`) at triangle centroids
+//!   and flips interior edges that heal severe raw fins or improve triangle
+//!   quality while respecting exact midpoint displacement, surface deviation
+//!   `|f|`, sharp-ridge protection, and BVH + exact Shewchuk `orient3d`
+//!   non-intersection.
+//! - **Stage 2 (MeshLab-Style Area-Integrated, Quality-Weighted,
+//!   Crease-Preserving QEM Collapse)**: rebuilds area-capped balanced quadrics
+//!   (`w = area.min(2 * raw_median_area)`, excluding only severe raw fins
+//!   `dot(n, grad_f) < 0.35`) so flat faces never drown out curved rims, and
+//!   collapses edges ordered by un-normalized area-integrated QEM error plus a
+//!   short-edge regularizer multiplied by a MeshLab-style triangle-quality
+//!   penalty (`QUALITY_PENALTY_THR = 0.35`), enforcing:
 //!   1. **Exact 2-manifold topology (link condition + no 4-vert tet collapse)**.
-//!   2. **Normal & triangle quality preservation** (`dot >= min_normal_cos`
-//!      and no degradation below `min_triangle_quality`).
-//!   3. **Float32 non-degeneracy** (distinct `f32` corners and strictly
+//!   2. **Normal, `grad_f` fin-healing & FE triangle quality preservation**
+//!      (`dot >= min_normal_cos` and hard floor `min_triangle_quality = 0.20`).
+//!   3. **Sharp crease chain protection** (`0.5 * max_error` per-plane & RMS
+//!      limit without artificially pinning `crease_deg >= 3` vertices).
+//!   4. **Float32 non-degeneracy** (distinct `f32` corners and strictly
 //!      positive finite `f32` cross-product norm squared).
-//!   4. **Exact 3D non-intersection** via the dynamic AABB BVH and exact
+//!   5. **Exact 3D non-intersection** via the dynamic AABB BVH and exact
 //!      Shewchuk `orient3d` predicates on quantized `f32` coordinates.
+//! - **Stage 3 (Post-QEM `grad_f`-Guided, Crossing-Guarded Edge Flips)**:
+//!   refreshes `grad_f` on the coarsened mesh and runs a final crossing-guarded
+//!   edge-flip pass to polish curved fillets and FE triangle aspect ratios.
 //!
 //! ## References
 //!
@@ -36,8 +47,17 @@
 //!   Geometry, 18(3):305–363, 1997.
 
 use crate::Mesh;
+use fidget_core::{
+    eval::Function,
+    render::{RenderHandle, RenderHints, ThreadPool},
+    shape::{
+        BoundShape, Shape, ShapeBulkEval, ShapeBulkEvalError, ShapeVars,
+    },
+    types::Grad,
+};
 use nalgebra::{Matrix3, SymmetricEigen, Vector3};
 use ordered_float::OrderedFloat;
+use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -51,14 +71,36 @@ use std::collections::BinaryHeap;
 pub const DEFAULT_DECIMATE_TOLERANCE_FRAC: f64 = 0.01;
 
 /// Default minimum cosine of normal rotation allowed on a surviving triangle
-/// during an edge collapse (`cos(60°) = 0.5`).
-pub const DEFAULT_MIN_NORMAL_COS: f64 = 0.5;
+/// during an edge collapse (`cos(30°) ≈ 0.866`).
+pub const DEFAULT_MIN_NORMAL_COS: f64 = 0.866_025_403_784_438_6;
 
 /// Default minimum normalized triangle quality `4*sqrt(3)*Area / (l0^2+l1^2+l2^2)`
-/// protected from degradation during decimation (`0.05` corresponds to ~1.7°
-/// minimum angle / ~35:1 aspect ratio). Collapses that *improve* triangles
+/// protected from degradation during decimation (`0.20` corresponds to ~11.5°
+/// minimum angle / ~5:1 aspect ratio). Collapses that *improve* triangles
 /// already below this threshold are still allowed.
-pub const DEFAULT_MIN_TRIANGLE_QUALITY: f64 = 0.05;
+pub const DEFAULT_MIN_TRIANGLE_QUALITY: f64 = 0.20;
+
+/// MeshLab-style triangle quality threshold below which heap collapse priority
+/// is penalized proportionally (`QUALITY_PENALTY_THR / min_q`).
+const QUALITY_PENALTY_THR: f64 = 0.35;
+
+/// Maximum vertex valence (incident triangle count) permitted during Stage 1
+/// exact planar half-edge collapses to prevent high-valence star-hub fans.
+const STAGE1_MAX_VALENCE: usize = 12;
+
+/// Dihedral cosine threshold (`cos(40°) ≈ 0.766`) classifying a sharp crease
+/// edge for tightened (`0.5 * max_error`) crease-chain protection.
+const CREASE_DIHEDRAL_COS: f64 = 0.766_044_443_118_978;
+
+/// Alignment cutoff `dot(n, grad_f)` below which a raw triangle is classified
+/// as a severe fin and excluded from initial quadric accumulation.
+const FIN_ALIGN_CUTOFF: f64 = 0.35;
+
+/// Maximum number of pre-QEM or post-QEM crossing-guarded edge-flip passes.
+const MAX_FLIP_PASSES: usize = 6;
+
+/// Chunk size for bulk parallel `GradSliceEval` oracle queries.
+const ORACLE_CHUNK_SIZE: usize = 4096;
 
 /// Settings controlling post-meshing QEM edge-collapse decimation.
 #[derive(Copy, Clone, Debug)]
@@ -68,12 +110,12 @@ pub struct DecimateSettings {
     pub max_error: f64,
 
     /// Minimum allowed `dot(n_old, n_new)` on every surviving incident
-    /// triangle (default [`DEFAULT_MIN_NORMAL_COS`] = `0.5`).
+    /// triangle (default [`DEFAULT_MIN_NORMAL_COS`] = `cos(30°) ≈ 0.866`).
     pub min_normal_cos: f64,
 
     /// Minimum normalized triangle quality (`4*sqrt(3)*Area / sum(l_i^2)`)
     /// below which collapses that worsen quality are rejected
-    /// (default [`DEFAULT_MIN_TRIANGLE_QUALITY`] = `0.05`).
+    /// (default [`DEFAULT_MIN_TRIANGLE_QUALITY`] = `0.20`).
     pub min_triangle_quality: f64,
 }
 
@@ -87,7 +129,7 @@ impl Default for DecimateSettings {
     }
 }
 
-/// Summary statistics from [`decimate_mesh`].
+/// Summary statistics from [`decimate_mesh`] or [`decimate_mesh_with_shape`].
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct DecimateStats {
     /// Triangle count before decimation.
@@ -96,6 +138,8 @@ pub struct DecimateStats {
     pub tris_after: usize,
     /// Number of accepted edge collapses.
     pub collapses: usize,
+    /// Number of accepted crossing-guarded edge flips.
+    pub flips: usize,
 }
 
 const NONE: u32 = u32::MAX;
@@ -224,7 +268,7 @@ impl Quadric {
         if !(max_eval > 0.0) || !max_eval.is_finite() {
             return None;
         }
-        let thresh = max_eval * 1e-4;
+        let thresh = max_eval * 1e-6;
         let mut step = Vector3::zeros();
         for i in 0..3 {
             let lam = evals[i];
@@ -1037,6 +1081,170 @@ fn dist_sq_f64(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 // ============================================================================
+// Bulk GradSliceEval oracle wrapper
+// ============================================================================
+
+trait FieldOracle {
+    /// Bulk-evaluates `(unit_grad_f, f_value)` at all 3D points `pts`.
+    fn eval_grad_val(&self, pts: &[[f32; 3]]) -> Vec<(Option<[f64; 3]>, f64)>;
+}
+
+struct ShapeOracle<'a, F: Function + RenderHints + Clone> {
+    base_rh: RenderHandle<F>,
+    vars: &'a ShapeVars<f32>,
+    threads: Option<&'a ThreadPool>,
+}
+
+impl<'a, F: Function + RenderHints + Clone> ShapeOracle<'a, F> {
+    fn new(b: &'a BoundShape<F, f32>, threads: Option<&'a ThreadPool>) -> Self {
+        let mut base_rh = RenderHandle::new(b.shape().clone());
+        let mut scratch = vec![];
+        let _ = base_rh.g_tape(&mut scratch);
+        Self {
+            base_rh,
+            vars: b.vars(),
+            threads,
+        }
+    }
+}
+
+impl<F: Function + RenderHints + Clone> FieldOracle for ShapeOracle<'_, F> {
+    fn eval_grad_val(&self, pts: &[[f32; 3]]) -> Vec<(Option<[f64; 3]>, f64)> {
+        if pts.is_empty() {
+            return vec![];
+        }
+        let vars = self.vars;
+        let eval_chunk =
+            |eval: &mut RenderHandle<F>,
+             grad_eval: &mut ShapeBulkEval<F::GradSliceEval>,
+             tape_storage: &mut Vec<F::TapeStorage>,
+             chunk: &[[f32; 3]]|
+             -> Vec<(Option<[f64; 3]>, f64)> {
+                let n = chunk.len();
+                let mut xs = Vec::with_capacity(n);
+                let mut ys = Vec::with_capacity(n);
+                let mut zs = Vec::with_capacity(n);
+                for p in chunk {
+                    xs.push(Grad::new(p[0], 1.0, 0.0, 0.0));
+                    ys.push(Grad::new(p[1], 0.0, 1.0, 0.0));
+                    zs.push(Grad::new(p[2], 0.0, 0.0, 1.0));
+                }
+                let grads = match grad_eval.eval_raw(
+                    eval.g_tape(tape_storage),
+                    &xs,
+                    &ys,
+                    &zs,
+                    None,
+                    ShapeBulkEval::<F::GradSliceEval>::var_value(vars),
+                ) {
+                    Ok(v) => v,
+                    Err(
+                        ShapeBulkEvalError::MissingVar(..)
+                        | ShapeBulkEvalError::MismatchedVarSlices { .. },
+                    ) => unreachable!(),
+                };
+                let mut out = Vec::with_capacity(n);
+                for g in grads {
+                    let val = if g.v.is_finite() {
+                        f64::from(g.v)
+                    } else {
+                        f64::NAN
+                    };
+                    let dx = f64::from(g.dx);
+                    let dy = f64::from(g.dy);
+                    let dz = f64::from(g.dz);
+                    let gn = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let unit = if gn > 1e-12 && gn.is_finite() {
+                        Some([dx / gn, dy / gn, dz / gn])
+                    } else {
+                        None
+                    };
+                    out.push((unit, val));
+                }
+                out
+            };
+
+        let chunks: Vec<Vec<(Option<[f64; 3]>, f64)>> =
+            if let Some(threads) = self.threads {
+                threads.run(|| {
+                    pts.par_chunks(ORACLE_CHUNK_SIZE)
+                        .map_init(
+                            || {
+                                (
+                                    self.base_rh.clone(),
+                                    Shape::<F>::new_grad_slice_eval(),
+                                    Vec::<F::TapeStorage>::new(),
+                                )
+                            },
+                            |(eval, grad_eval, tape_storage), chunk| {
+                                eval_chunk(eval, grad_eval, tape_storage, chunk)
+                            },
+                        )
+                        .collect()
+                })
+            } else {
+                let mut eval = self.base_rh.clone();
+                let mut grad_eval = Shape::<F>::new_grad_slice_eval();
+                let mut tape_storage = Vec::<F::TapeStorage>::new();
+                pts.chunks(ORACLE_CHUNK_SIZE)
+                    .map(|chunk| {
+                        eval_chunk(&mut eval, &mut grad_eval, &mut tape_storage, chunk)
+                    })
+                    .collect()
+            };
+
+        let mut out = Vec::with_capacity(pts.len());
+        for c in chunks {
+            out.extend(c);
+        }
+        out
+    }
+}
+
+#[inline]
+fn tri_centroid_f32(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    [
+        ((a[0] as f64 + b[0] as f64 + c[0] as f64) / 3.0) as f32,
+        ((a[1] as f64 + b[1] as f64 + c[1] as f64) / 3.0) as f32,
+        ((a[2] as f64 + b[2] as f64 + c[2] as f64) / 3.0) as f32,
+    ]
+}
+
+#[inline]
+fn midpoint_f32(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        (0.5 * (a[0] as f64 + b[0] as f64)) as f32,
+        (0.5 * (a[1] as f64 + b[1] as f64)) as f32,
+        (0.5 * (a[2] as f64 + b[2] as f64)) as f32,
+    ]
+}
+
+fn compute_median_area(mesh: &Mesh) -> f64 {
+    let mut areas: Vec<f64> = mesh
+        .triangles
+        .iter()
+        .filter_map(|t| {
+            let a = mesh.vertices[t.x];
+            let b = mesh.vertices[t.y];
+            let c = mesh.vertices[t.z];
+            tri_normal_area_quality(
+                [a.x, a.y, a.z],
+                [b.x, b.y, b.z],
+                [c.x, c.y, c.z],
+            )
+            .map(|(_, area, _)| area)
+        })
+        .filter(|a| *a > 0.0 && a.is_finite())
+        .collect();
+    if areas.is_empty() {
+        return 1.0;
+    }
+    let mid = areas.len() / 2;
+    let (_, med, _) = areas.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    *med
+}
+
+// ============================================================================
 // Decimator state with O(1) vertex-star doubly-linked corner lists
 // ============================================================================
 
@@ -1049,6 +1257,10 @@ struct Decimator {
     vert_version: Vec<u32>,
     quadrics: Vec<Quadric>,
     origin: [f64; 3],
+
+    // Cached per-triangle oracle data (`unit grad_f` and `f` at centroid).
+    tri_oracle_grad: Vec<Option<[f64; 3]>>,
+    tri_oracle_val: Vec<f64>,
 
     // Doubly-linked corner lists per vertex. Corner index `c = 3 * tri + k`.
     vert_head: Vec<u32>,
@@ -1063,6 +1275,8 @@ struct Decimator {
     star_planes: Vec<([f64; 3], [f32; 3])>,
     star_u_old: Vec<(u32, [f64; 3])>,
     star_v_old: Vec<(u32, [f64; 3])>,
+    star_u_normals: Vec<(u32, [f64; 3])>,
+    star_v_normals: Vec<(u32, [f64; 3])>,
     nbrs_u: Vec<u32>,
     nbrs_v: Vec<u32>,
     new_tris: Vec<([u32; 3], [f32; 3], [f32; 3], [f32; 3], [f32; 3], [f32; 3])>,
@@ -1153,6 +1367,8 @@ impl Decimator {
             vert_version: vec![0; nv],
             quadrics,
             origin,
+            tri_oracle_grad: vec![None; nt],
+            tri_oracle_val: vec![0.0; nt],
             vert_head,
             corner_next,
             corner_prev,
@@ -1161,6 +1377,8 @@ impl Decimator {
             star_planes: Vec::with_capacity(64),
             star_u_old: Vec::with_capacity(32),
             star_v_old: Vec::with_capacity(32),
+            star_u_normals: Vec::with_capacity(32),
+            star_v_normals: Vec::with_capacity(32),
             nbrs_u: Vec::with_capacity(32),
             nbrs_v: Vec::with_capacity(32),
             new_tris: Vec::with_capacity(32),
@@ -1452,6 +1670,13 @@ impl Decimator {
             return false;
         };
 
+        // Cap resulting flat-face vertex valence to prevent high-valence
+        // star-hub fans (still allowing collapses that do not increase valence).
+        let new_valence = self.star_u.len() + self.star_v.len() - 2;
+        if new_valence > STAGE1_MAX_VALENCE && new_valence > self.star_u.len() {
+            return false;
+        }
+
         let p_keep = self.verts[keep as usize];
         // Verify exact zero sweep: `p_keep` lies strictly on the plane of
         // every triangle in `star(dead)`.
@@ -1593,8 +1818,598 @@ impl Decimator {
     }
 
     // ------------------------------------------------------------------------
-    // Stage 2: Curved QEM collapse with dynamic BVH + exact crossing guard
+    // Oracle evaluation, balanced quadrics, and crossing-guarded edge flipping
     // ------------------------------------------------------------------------
+
+    fn refresh_oracle(&mut self, oracle: &dyn FieldOracle) {
+        let mut alive_tris = Vec::new();
+        let mut centroids = Vec::new();
+        for (ti, &alive) in self.tri_alive.iter().enumerate() {
+            if !alive {
+                self.tri_oracle_grad[ti] = None;
+                self.tri_oracle_val[ti] = 0.0;
+                continue;
+            }
+            let t = self.tris[ti];
+            let c = tri_centroid_f32(
+                self.verts[t[0] as usize],
+                self.verts[t[1] as usize],
+                self.verts[t[2] as usize],
+            );
+            alive_tris.push(ti);
+            centroids.push(c);
+        }
+        let res = oracle.eval_grad_val(&centroids);
+        for (ti, (g, v)) in alive_tris.into_iter().zip(res.into_iter()) {
+            self.tri_oracle_grad[ti] = g;
+            self.tri_oracle_val[ti] = v;
+        }
+    }
+
+    /// Rebuilds vertex quadrics with area-capped weights
+    /// `w = area.min(max_area_weight)` so collapsed flat faces never drown out
+    /// adjacent curved rims, excluding only severe raw fins
+    /// (`dot(n, grad_f) < FIN_ALIGN_CUTOFF`).
+    fn rebuild_balanced_quadrics(&mut self, max_area_weight: f64) {
+        for q in &mut self.quadrics {
+            *q = Quadric::default();
+        }
+        for ti in 0..self.tris.len() {
+            if !self.tri_alive[ti] {
+                continue;
+            }
+            let t = self.tris[ti];
+            let pa = self.verts[t[0] as usize];
+            let pb = self.verts[t[1] as usize];
+            let pc = self.verts[t[2] as usize];
+            let Some((n, area, _)) = tri_normal_area_quality(pa, pb, pc) else {
+                continue;
+            };
+            if let Some(g) = self.tri_oracle_grad[ti] {
+                if dot3(n, g) < FIN_ALIGN_CUTOFF {
+                    continue;
+                }
+            }
+            let w = area.min(max_area_weight);
+            let a_rel = self.to_rel(pa);
+            let d = -dot3(n, a_rel);
+            let q = Quadric::from_plane(n, d, w);
+            self.quadrics[t[0] as usize].add_assign(&q);
+            self.quadrics[t[1] as usize].add_assign(&q);
+            self.quadrics[t[2] as usize].add_assign(&q);
+        }
+    }
+
+    /// Looks up the two triangles `(t0, t1)` and opposite vertices `(w0, w1)`
+    /// across interior manifold edge `(u, v)` (`t0` has directed half-edge
+    /// `u -> v` with opposite `w0`; `t1` has `v -> u` with opposite `w1`),
+    /// returning `None` if `(u, v)` is boundary/non-manifold or if diagonal
+    /// `(w0, w1)` already exists.
+    fn find_flippable_edge(&self, u: u32, v: u32) -> Option<(u32, u32, u32, u32)> {
+        let mut t0 = NONE;
+        let mut w0 = NONE;
+        let mut c = self.vert_head[u as usize];
+        while c != NONE {
+            let ti = c / 3;
+            let k = (c % 3) as usize;
+            let t = self.tris[ti as usize];
+            if t[(k + 1) % 3] == v {
+                if t0 != NONE {
+                    return None;
+                }
+                t0 = ti;
+                w0 = t[(k + 2) % 3];
+            }
+            c = self.corner_next[c as usize];
+        }
+        if t0 == NONE {
+            return None;
+        }
+
+        let mut t1 = NONE;
+        let mut w1 = NONE;
+        let mut c = self.vert_head[v as usize];
+        while c != NONE {
+            let ti = c / 3;
+            let k = (c % 3) as usize;
+            let t = self.tris[ti as usize];
+            if t[(k + 1) % 3] == u {
+                if t1 != NONE {
+                    return None;
+                }
+                t1 = ti;
+                w1 = t[(k + 2) % 3];
+            }
+            c = self.corner_next[c as usize];
+        }
+        if t1 == NONE || t0 == t1 || w0 == w1 || w0 == u || w0 == v || w1 == u || w1 == v {
+            return None;
+        }
+        if self.has_directed_halfedge(w0, w1) || self.has_directed_halfedge(w1, w0) {
+            return None;
+        }
+        Some((t0, t1, w0, w1))
+    }
+
+    /// Checks whether replacing `(t0, t1)` with `new0 = [w0, u, w1]` and
+    /// `new1 = [w1, v, w0]` introduces any exact 3D crossing in the BVH.
+    fn flip_crosses_bvh(
+        &mut self,
+        t0: u32,
+        t1: u32,
+        new0: [u32; 3],
+        new1: [u32; 3],
+    ) -> bool {
+        let verts_slice = &self.verts;
+        let tris_slice = &self.tris;
+        let tri_alive_slice = &self.tri_alive;
+        for iv in [new0, new1] {
+            let a0 = verts_slice[iv[0] as usize];
+            let a1 = verts_slice[iv[1] as usize];
+            let a2 = verts_slice[iv[2] as usize];
+            let (lo_a, hi_a) = aabb_of_tri([a0, a1, a2]);
+            let hit = self.bvh.query_any(lo_a, hi_a, &mut self.bvh_stack, |other| {
+                if !tri_alive_slice[other as usize] || other == t0 || other == t1 {
+                    return false;
+                }
+                let ot = tris_slice[other as usize];
+                let shared = (iv[0] == ot[0] || iv[0] == ot[1] || iv[0] == ot[2]) as u8
+                    + (iv[1] == ot[0] || iv[1] == ot[1] || iv[1] == ot[2]) as u8
+                    + (iv[2] == ot[0] || iv[2] == ot[1] || iv[2] == ot[2]) as u8;
+                if shared >= 2 {
+                    return false;
+                }
+                let b0 = verts_slice[ot[0] as usize];
+                let b1 = verts_slice[ot[1] as usize];
+                let b2 = verts_slice[ot[2] as usize];
+                let (lo_b, hi_b) = aabb_of_tri([b0, b1, b2]);
+                if !aabb_overlaps(lo_a, hi_a, lo_b, hi_b) {
+                    return false;
+                }
+                tris_cross([a0, a1, a2], [b0, b1, b2])
+            });
+            if hit {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn commit_edge_flip(
+        &mut self,
+        u: u32,
+        v: u32,
+        t0: u32,
+        t1: u32,
+        w0: u32,
+        w1: u32,
+        g0_new: Option<[f64; 3]>,
+        f0_new: f64,
+        g1_new: Option<[f64; 3]>,
+        f1_new: f64,
+    ) {
+        let old0 = self.tris[t0 as usize];
+        let old1 = self.tris[t1 as usize];
+        for k in 0..3 {
+            self.unlink_corner(old0[k], 3 * t0 + (k as u32));
+            self.unlink_corner(old1[k], 3 * t1 + (k as u32));
+        }
+        let new0 = [w0, u, w1];
+        let new1 = [w1, v, w0];
+        self.tris[t0 as usize] = new0;
+        self.tris[t1 as usize] = new1;
+        for k in 0..3 {
+            self.link_corner(new0[k], 3 * t0 + (k as u32));
+            self.link_corner(new1[k], 3 * t1 + (k as u32));
+        }
+
+        let (lo0, hi0) = aabb_of_tri([
+            self.verts[new0[0] as usize],
+            self.verts[new0[1] as usize],
+            self.verts[new0[2] as usize],
+        ]);
+        let (lo1, hi1) = aabb_of_tri([
+            self.verts[new1[0] as usize],
+            self.verts[new1[1] as usize],
+            self.verts[new1[2] as usize],
+        ]);
+        self.bvh.update_tri(t0, lo0, hi0);
+        self.bvh.update_tri(t1, lo1, hi1);
+
+        self.tri_oracle_grad[t0 as usize] = g0_new;
+        self.tri_oracle_val[t0 as usize] = f0_new;
+        self.tri_oracle_grad[t1 as usize] = g1_new;
+        self.tri_oracle_val[t1 as usize] = f1_new;
+
+        for vert in [u, v, w0, w1] {
+            self.vert_version[vert as usize] =
+                self.vert_version[vert as usize].wrapping_add(1);
+        }
+    }
+
+    /// Runs iterative `grad_f`-guided (or conservative near-coplanar when
+    /// `oracle` is `None`), exact-crossing-guarded edge flips.
+    ///
+    /// Every accepted flip respects:
+    /// - Topology (interior manifold edge, diagonal does not already exist).
+    /// - Sharp-ridge protection (never flips across healthy `> 30°` ridges or
+    ///   sub-cell bevels like `plate05`).
+    /// - Exact midpoint displacement and surface deviation `|f|` (`Grad.v`).
+    /// - Dynamic BVH + exact Shewchuk `orient3d` non-intersection.
+    fn run_edge_flips(
+        &mut self,
+        settings: &DecimateSettings,
+        oracle: Option<&dyn FieldOracle>,
+    ) -> usize {
+        struct FlipCand {
+            u: u32,
+            v: u32,
+            t0: u32,
+            t1: u32,
+            w0: u32,
+            w1: u32,
+            n0_new: [f64; 3],
+            n1_new: [f64; 3],
+            min_q_old: f64,
+            min_q_new: f64,
+            is_fin: bool,
+            a0_old: f64,
+            a1_old: f64,
+            f_old_max: f64,
+            m_old: [f32; 3],
+            m_new: [f32; 3],
+            c0_new: [f32; 3],
+            c1_new: [f32; 3],
+            g0_old: Option<[f64; 3]>,
+            g1_old: Option<[f64; 3]>,
+        }
+
+        let mut total_flips = 0usize;
+        let mut tri_touched = vec![false; self.tris.len()];
+
+        for _pass in 0..MAX_FLIP_PASSES {
+            let mut cands: Vec<FlipCand> = Vec::new();
+            for ti in 0..self.tris.len() {
+                if !self.tri_alive[ti] {
+                    continue;
+                }
+                let t = self.tris[ti];
+                for k in 0..3 {
+                    let u = t[k];
+                    let v = t[(k + 1) % 3];
+                    if u >= v {
+                        continue;
+                    }
+                    let Some((t0, t1, w0, w1)) = self.find_flippable_edge(u, v) else {
+                        continue;
+                    };
+                    let pu = self.verts[u as usize];
+                    let pv = self.verts[v as usize];
+                    let pw0 = self.verts[w0 as usize];
+                    let pw1 = self.verts[w1 as usize];
+
+                    let Some((n0_old, _, q0_old)) = tri_normal_area_quality(pu, pv, pw0) else {
+                        continue;
+                    };
+                    let Some((n1_old, _, q1_old)) = tri_normal_area_quality(pv, pu, pw1) else {
+                        continue;
+                    };
+                    if !is_valid_f32_tri(pw0, pu, pw1) || !is_valid_f32_tri(pw1, pv, pw0) {
+                        continue;
+                    }
+                    let Some((n0_new, _, q0_new)) = tri_normal_area_quality(pw0, pu, pw1) else {
+                        continue;
+                    };
+                    let Some((n1_new, _, q1_new)) = tri_normal_area_quality(pw1, pv, pw0) else {
+                        continue;
+                    };
+
+                    let dih_old = dot3(n0_old, n1_old);
+                    let dih_new = dot3(n0_new, n1_new);
+                    let min_q_old = q0_old.min(q1_old);
+                    let min_q_new = q0_new.min(q1_new);
+
+                    let m_old = midpoint_f32(pu, pv);
+                    let m_new = midpoint_f32(pw0, pw1);
+                    let dm_u = [
+                        (m_new[0] as f64) - (pu[0] as f64),
+                        (m_new[1] as f64) - (pu[1] as f64),
+                        (m_new[2] as f64) - (pu[2] as f64),
+                    ];
+                    let h_flip = dot3(n0_old, dm_u).abs().max(dot3(n1_old, dm_u).abs());
+
+                    let g0_old = self.tri_oracle_grad[t0 as usize];
+                    let g1_old = self.tri_oracle_grad[t1 as usize];
+                    let a0_old = g0_old.map(|g| dot3(n0_old, g)).unwrap_or(1.0);
+                    let a1_old = g1_old.map(|g| dot3(n1_old, g)).unwrap_or(1.0);
+                    let is_fin = oracle.is_some()
+                        && ((g0_old.is_some() && a0_old < 0.70)
+                            || (g1_old.is_some() && a1_old < 0.70));
+
+                    if is_fin {
+                        // Fin-healing pre-filter: must improve dihedral or quality,
+                        // and must not create a worse ultra-sliver.
+                        if !(dih_new > dih_old + 0.02 || min_q_new > min_q_old + 0.05) {
+                            continue;
+                        }
+                        if min_q_new < 0.05 && min_q_new < min_q_old {
+                            continue;
+                        }
+                    } else {
+                        // Healthy quality-improving flip: strict sharp-ridge
+                        // protection and exact out-of-plane midpoint bound.
+                        let ridge_cos = if oracle.is_some() {
+                            settings.min_normal_cos.max(0.866)
+                        } else {
+                            0.995
+                        };
+                        if dih_old < ridge_cos || dih_new < ridge_cos {
+                            continue;
+                        }
+                        let max_h = if oracle.is_some() {
+                            0.5 * settings.max_error
+                        } else {
+                            0.25 * settings.max_error
+                        };
+                        if h_flip > max_h {
+                            continue;
+                        }
+                        let navg = [
+                            n0_old[0] + n1_old[0],
+                            n0_old[1] + n1_old[1],
+                            n0_old[2] + n1_old[2],
+                        ];
+                        let nl = dot3(navg, navg).sqrt();
+                        if !(nl > 1e-12) {
+                            continue;
+                        }
+                        let navg = [navg[0] / nl, navg[1] / nl, navg[2] / nl];
+                        let n_lim = if oracle.is_some() { 0.966 } else { 0.995 };
+                        if dot3(n0_new, navg) < n_lim || dot3(n1_new, navg) < n_lim {
+                            continue;
+                        }
+                        if !(min_q_new > min_q_old + 0.05
+                            && (q0_new + q1_new) > (q0_old + q1_old) + 0.02)
+                        {
+                            continue;
+                        }
+                    }
+
+                    let f_old_max = self.tri_oracle_val[t0 as usize]
+                        .abs()
+                        .max(self.tri_oracle_val[t1 as usize].abs());
+                    let c0_new = tri_centroid_f32(pw0, pu, pw1);
+                    let c1_new = tri_centroid_f32(pw1, pv, pw0);
+                    cands.push(FlipCand {
+                        u,
+                        v,
+                        t0,
+                        t1,
+                        w0,
+                        w1,
+                        n0_new,
+                        n1_new,
+                        min_q_old,
+                        min_q_new,
+                        is_fin,
+                        a0_old,
+                        a1_old,
+                        f_old_max,
+                        m_old,
+                        m_new,
+                        c0_new,
+                        c1_new,
+                        g0_old,
+                        g1_old,
+                    });
+                }
+            }
+
+            if cands.is_empty() {
+                break;
+            }
+
+            // Batch-evaluate `grad_f` and `f` at `(c0_new, c1_new, m_new)` for
+            // all pre-filtered candidates in ONE parallel call.
+            let oracle_res = oracle.map(|orc| {
+                let mut pts = Vec::with_capacity(cands.len() * 3);
+                for c in &cands {
+                    pts.push(c.c0_new);
+                    pts.push(c.c1_new);
+                    pts.push(c.m_new);
+                }
+                orc.eval_grad_val(&pts)
+            });
+
+            // Filter by exact `grad_f`, surface deviation `|f|`, and midpoint
+            // displacement, then sort highest-gain first.
+            let mut ranked: Vec<(f64, usize, Option<[f64; 3]>, f64, Option<[f64; 3]>, f64)> =
+                Vec::with_capacity(cands.len());
+            for (ci, c) in cands.iter().enumerate() {
+                if let Some(res) = oracle_res.as_ref() {
+                    let (g0_new, f0_new) = res[3 * ci];
+                    let (g1_new, f1_new) = res[3 * ci + 1];
+                    let (gm_new, fm_new) = res[3 * ci + 2];
+                    let (Some(g0), Some(g1)) = (g0_new, g1_new) else {
+                        continue;
+                    };
+                    if !f0_new.is_finite() || !f1_new.is_finite() || !fm_new.is_finite() {
+                        continue;
+                    }
+                    let a0_new = dot3(c.n0_new, g0);
+                    let a1_new = dot3(c.n1_new, g1);
+                    let min_a_new = a0_new.min(a1_new);
+                    let avg_a_new = 0.5 * (a0_new + a1_new);
+                    let min_a_old = c.a0_old.min(c.a1_old);
+                    let avg_a_old = 0.5 * (c.a0_old + c.a1_old);
+                    let f_new_max = f0_new.abs().max(f1_new.abs()).max(fm_new.abs());
+                    let dm = [
+                        (c.m_new[0] as f64) - (c.m_old[0] as f64),
+                        (c.m_new[1] as f64) - (c.m_old[1] as f64),
+                        (c.m_new[2] as f64) - (c.m_old[2] as f64),
+                    ];
+                    let mid_normal_disp = gm_new
+                        .map(|gm| dot3(gm, dm).abs())
+                        .unwrap_or_else(|| dot3(dm, dm).sqrt());
+
+                    if c.is_fin {
+                        // Must genuinely heal toward `grad_f`.
+                        if !(min_a_new > min_a_old + 0.10
+                            && avg_a_new > avg_a_old + 0.05
+                            && min_a_new >= 0.50)
+                        {
+                            continue;
+                        }
+                        // Never shave across a true sharp CSG ridge in `grad_f`
+                        // (e.g. `plate05` sub-cell bevels).
+                        if let (Some(go0), Some(go1)) = (c.g0_old, c.g1_old) {
+                            if dot3(go0, go1) < 0.707
+                                && f_new_max > c.f_old_max + 0.5 * settings.max_error
+                            {
+                                continue;
+                            }
+                        }
+                        let is_severe_fin = min_a_old < FIN_ALIGN_CUTOFF
+                            && min_a_new >= 0.70;
+                        let f_slack = if is_severe_fin {
+                            4.0 * settings.max_error
+                        } else {
+                            settings.max_error
+                        };
+                        if f_new_max > c.f_old_max + f_slack
+                            && f_new_max > f_slack
+                        {
+                            continue;
+                        }
+                        // When healing a severe off-surface fold back onto
+                        // `f = 0` (`f_new_max <= 2*max_error` and strictly
+                        // closer to `f = 0` than the broken triangles), allow
+                        // the midpoint to return to the true surface; otherwise
+                        // enforce the strict normal midpoint displacement cap.
+                        let heals_onto_surface = is_severe_fin
+                            && f_new_max <= 2.0 * settings.max_error
+                            && f_new_max < 0.5 * c.f_old_max;
+                        if !heals_onto_surface {
+                            let disp_lim = (if is_severe_fin { 4.0 } else { 2.0 }
+                                * settings.max_error)
+                                .max(c.f_old_max + 0.5 * settings.max_error);
+                            if mid_normal_disp > disp_lim {
+                                continue;
+                            }
+                        }
+                        let gain = 10.0 + (min_a_new - min_a_old);
+                        ranked.push((gain, ci, g0_new, f0_new, g1_new, f1_new));
+                    } else {
+                        // Healthy quality flip: surface deviation `|f|` and
+                        // `grad_f` alignment must stay tight.
+                        if f_new_max > c.f_old_max + 0.5 * settings.max_error
+                            && f_new_max > 0.5 * settings.max_error
+                        {
+                            continue;
+                        }
+                        if mid_normal_disp > 0.5 * settings.max_error {
+                            continue;
+                        }
+                        if min_a_new < settings.min_normal_cos.max(0.866)
+                            || min_a_new < min_a_old - 0.02
+                        {
+                            continue;
+                        }
+                        let gain = c.min_q_new - c.min_q_old;
+                        ranked.push((gain, ci, g0_new, f0_new, g1_new, f1_new));
+                    }
+                } else {
+                    let gain = c.min_q_new - c.min_q_old;
+                    ranked.push((gain, ci, None, 0.0, None, 0.0));
+                }
+            }
+
+            if ranked.is_empty() {
+                break;
+            }
+            ranked.sort_unstable_by(|a, b| {
+                b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+            });
+
+            tri_touched.fill(false);
+            let mut pass_flips = 0usize;
+            for &(_, ci, g0_new, f0_new, g1_new, f1_new) in &ranked {
+                let c = &cands[ci];
+                if tri_touched[c.t0 as usize] || tri_touched[c.t1 as usize] {
+                    continue;
+                }
+                if self.find_flippable_edge(c.u, c.v) != Some((c.t0, c.t1, c.w0, c.w1)) {
+                    continue;
+                }
+                let new0 = [c.w0, c.u, c.w1];
+                let new1 = [c.w1, c.v, c.w0];
+                if self.flip_crosses_bvh(c.t0, c.t1, new0, new1) {
+                    continue;
+                }
+                self.commit_edge_flip(
+                    c.u, c.v, c.t0, c.t1, c.w0, c.w1, g0_new, f0_new, g1_new, f1_new,
+                );
+                tri_touched[c.t0 as usize] = true;
+                tri_touched[c.t1 as usize] = true;
+                pass_flips += 1;
+            }
+
+            total_flips += pass_flips;
+            if pass_flips == 0 {
+                break;
+            }
+        }
+
+        total_flips
+    }
+
+    // ------------------------------------------------------------------------
+    // Stage 2: MeshLab-style area-integrated, quality-weighted QEM collapse
+    // ------------------------------------------------------------------------
+
+    /// Estimates the minimum post-collapse triangle quality across the moving
+    /// star when collapsing `(u, v)` to `p_est` (fast O(deg) check for heap
+    /// priority weighting).
+    fn estimate_min_quality(&self, u: u32, v: u32, p_est: [f32; 3], move_u: bool, move_v: bool) -> f64 {
+        let mut min_q = 1.0f64;
+        if move_u {
+            let mut c = self.vert_head[u as usize];
+            while c != NONE {
+                let ti = (c / 3) as usize;
+                let t = self.tris[ti];
+                if t[0] != v && t[1] != v && t[2] != v {
+                    let a = if t[0] == u { p_est } else { self.verts[t[0] as usize] };
+                    let b = if t[1] == u { p_est } else { self.verts[t[1] as usize] };
+                    let d = if t[2] == u { p_est } else { self.verts[t[2] as usize] };
+                    if let Some((_, _, q)) = tri_normal_area_quality(a, b, d) {
+                        min_q = min_q.min(q);
+                    } else {
+                        return 1e-3;
+                    }
+                }
+                c = self.corner_next[c as usize];
+            }
+        }
+        if move_v {
+            let mut c = self.vert_head[v as usize];
+            while c != NONE {
+                let ti = (c / 3) as usize;
+                let t = self.tris[ti];
+                if t[0] != u && t[1] != u && t[2] != u {
+                    let a = if t[0] == v { p_est } else { self.verts[t[0] as usize] };
+                    let b = if t[1] == v { p_est } else { self.verts[t[1] as usize] };
+                    let d = if t[2] == v { p_est } else { self.verts[t[2] as usize] };
+                    if let Some((_, _, q)) = tri_normal_area_quality(a, b, d) {
+                        min_q = min_q.min(q);
+                    } else {
+                        return 1e-3;
+                    }
+                }
+                c = self.corner_next[c as usize];
+            }
+        }
+        min_q
+    }
 
     fn score_edge(&self, u: u32, v: u32, max_err_sq: f64) -> Option<f64> {
         if !self.vert_alive[u as usize] || !self.vert_alive[v as usize] {
@@ -1610,24 +2425,40 @@ impl Decimator {
         if !(w > 0.0) {
             return None;
         }
-        let ru = self.to_rel(self.verts[u as usize]);
-        let rv = self.to_rel(self.verts[v as usize]);
-        let err = if bu {
-            q.eval(ru) / w
+        let pu = self.verts[u as usize];
+        let pv = self.verts[v as usize];
+        let ru = self.to_rel(pu);
+        let rv = self.to_rel(pv);
+        let (q_int, p_est, move_u, move_v) = if bu {
+            (q.eval(ru), pu, false, true)
         } else if bv {
-            q.eval(rv) / w
+            (q.eval(rv), pv, true, false)
         } else {
-            // Fast upper bound via 1D segment minimum; allow slight slack
-            // (2×) because the 3D pseudoinverse in `try_collapse` can find an
-            // even lower error than the chord on curved surfaces.
-            q.min_on_segment(ru, rv) / w
+            let eu = q.eval(ru);
+            let ev = q.eval(rv);
+            let q_seg = q.min_on_segment(ru, rv);
+            if eu <= ev {
+                (q_seg, pu, false, true)
+            } else {
+                (q_seg, pv, true, false)
+            }
         };
-        if err > 2.0 * max_err_sq {
+        // Fast RMS error pre-filter (with 2× slack because 3D pseudoinverse
+        // can achieve lower error than the chord on curved surfaces).
+        if q_int / w > 2.0 * max_err_sq {
             return None;
         }
+        // Un-normalized area-integrated QEM error + scale-matched short-edge
+        // regularizer × MeshLab-style quality penalty.
         let len2 = dist_sq_f64(ru, rv);
-        let tie = 1e-12 * max_err_sq * (len2 / (1.0 + len2));
-        Some(err + tie)
+        let reg = 1e-4 * max_err_sq * len2;
+        let min_q = self.estimate_min_quality(u, v, p_est, move_u, move_v);
+        let q_penalty = if min_q < QUALITY_PENALTY_THR {
+            QUALITY_PENALTY_THR / min_q.max(1e-3)
+        } else {
+            1.0
+        };
+        Some((q_int + reg) * q_penalty)
     }
 
     fn candidate_targets(
@@ -1714,6 +2545,8 @@ impl Decimator {
         self.star_planes.clear();
         self.star_u_old.clear();
         self.star_v_old.clear();
+        self.star_u_normals.clear();
+        self.star_v_normals.clear();
         let mut min_q_before_u = 1.0f64;
         let mut min_q_before_v = 1.0f64;
         for &ti in &self.star_u {
@@ -1724,7 +2557,15 @@ impl Decimator {
                 self.verts[t[1] as usize],
                 self.verts[t[2] as usize],
             ) {
-                self.star_planes.push((n, pa));
+                let is_severe_fin = self.tri_oracle_grad[ti as usize]
+                    .is_some_and(|g| dot3(n, g) < FIN_ALIGN_CUTOFF);
+                if !is_severe_fin {
+                    self.star_planes.push((n, pa));
+                    self.star_u_normals.push((ti, n));
+                    if ti == t0 || ti == t1 {
+                        self.star_v_normals.push((ti, n));
+                    }
+                }
                 if ti != t0 && ti != t1 {
                     min_q_before_u = min_q_before_u.min(q);
                     self.star_u_old.push((ti, n));
@@ -1744,7 +2585,12 @@ impl Decimator {
                 self.verts[t[1] as usize],
                 self.verts[t[2] as usize],
             ) {
-                self.star_planes.push((n, pa));
+                let is_severe_fin = self.tri_oracle_grad[ti as usize]
+                    .is_some_and(|g| dot3(n, g) < FIN_ALIGN_CUTOFF);
+                if !is_severe_fin {
+                    self.star_planes.push((n, pa));
+                    self.star_v_normals.push((ti, n));
+                }
                 min_q_before_v = min_q_before_v.min(q);
                 self.star_v_old.push((ti, n));
             } else {
@@ -1752,12 +2598,41 @@ impl Decimator {
             }
         }
 
+        // Detect sharp crease vertices from healthy edge-adjacent triangle
+        // pairs without artificially pinning `crease_deg >= 3` vertices.
+        let star_has_crease = |vert: u32, normals: &[(u32, [f64; 3])], tris: &[[u32; 3]]| -> bool {
+            for i in 0..normals.len() {
+                let (ti_a, na) = normals[i];
+                let ta = tris[ti_a as usize];
+                for &(ti_b, nb) in &normals[(i + 1)..] {
+                    if dot3(na, nb) >= CREASE_DIHEDRAL_COS {
+                        continue;
+                    }
+                    let tb = tris[ti_b as usize];
+                    let shared_other = ta
+                        .iter()
+                        .any(|&x| x != vert && (x == tb[0] || x == tb[1] || x == tb[2]));
+                    if shared_other {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        let on_crease = star_has_crease(u, &self.star_u_normals, &self.tris)
+            || star_has_crease(v, &self.star_v_normals, &self.tris);
+
         let (q_merged, cands) = self.candidate_targets(u, v);
-        let direct_plane_limit = 1.5 * settings.max_error;
+        let (eff_err_sq, direct_plane_limit) = if on_crease {
+            let crease_err = 0.5 * settings.max_error;
+            (crease_err * crease_err, crease_err)
+        } else {
+            (max_err_sq, 1.5 * settings.max_error)
+        };
 
         for cand in cands.into_iter().flatten() {
             let (p_new, err, mode) = cand;
-            if err > max_err_sq {
+            if err > eff_err_sq {
                 continue;
             }
 
@@ -1790,6 +2665,7 @@ impl Decimator {
             let mut validate_star = |old_list: &[(u32, [f64; 3])],
                                      verts: &[[f32; 3]],
                                      tris: &[[u32; 3]],
+                                     oracle_grads: &[Option<[f64; 3]>],
                                      new_tris: &mut Vec<(
                 [u32; 3],
                 [f32; 3],
@@ -1814,7 +2690,24 @@ impl Decimator {
                     let Some((n_new, _, q_new)) = tri_normal_area_quality(new_a, new_b, new_c) else {
                         return false;
                     };
-                    if dot3(n_old, n_new) < settings.min_normal_cos {
+                    if let Some(g) = oracle_grads[ti as usize] {
+                        let old_align = dot3(n_old, g);
+                        let new_align = dot3(n_new, g);
+                        if old_align < 0.5 {
+                            // Severe raw sliver/fin: allow collapse if it heals
+                            // toward the true GSL gradient `grad_f` rather than
+                            // locking against the broken raw normal `n_old`.
+                            let healed = new_align >= settings.min_normal_cos
+                                || (new_align > old_align + 0.10 && new_align >= 0.50);
+                            if !healed {
+                                return false;
+                            }
+                        } else if dot3(n_old, n_new) < settings.min_normal_cos
+                            || new_align < 0.50
+                        {
+                            return false;
+                        }
+                    } else if dot3(n_old, n_new) < settings.min_normal_cos {
                         return false;
                     }
                     min_q_after = min_q_after.min(q_new);
@@ -1825,10 +2718,22 @@ impl Decimator {
             };
 
             if check_u {
-                geom_ok &= validate_star(&self.star_u_old, &self.verts, &self.tris, &mut self.new_tris);
+                geom_ok &= validate_star(
+                    &self.star_u_old,
+                    &self.verts,
+                    &self.tris,
+                    &self.tri_oracle_grad,
+                    &mut self.new_tris,
+                );
             }
             if geom_ok && check_v {
-                geom_ok &= validate_star(&self.star_v_old, &self.verts, &self.tris, &mut self.new_tris);
+                geom_ok &= validate_star(
+                    &self.star_v_old,
+                    &self.verts,
+                    &self.tris,
+                    &self.tri_oracle_grad,
+                    &mut self.new_tris,
+                );
             }
             if !geom_ok {
                 continue;
@@ -1919,7 +2824,19 @@ impl Decimator {
                 continue;
             }
 
-            // First valid candidate in QEM-error order wins!
+            // First valid candidate in QEM-error order wins! Clear stale
+            // pre-collapse centroid oracle data on moved triangles (untouched
+            // raw fins retain their exact pre-Stage-2 `grad_f` until healed).
+            if check_u {
+                for &(ti, _) in &self.star_u_old {
+                    self.tri_oracle_grad[ti as usize] = None;
+                }
+            }
+            if check_v {
+                for &(ti, _) in &self.star_v_old {
+                    self.tri_oracle_grad[ti as usize] = None;
+                }
+            }
             self.commit_collapse(u, v, t0, t1, p_new, q_merged, true, mode);
             return true;
         }
@@ -2030,30 +2947,46 @@ impl Decimator {
     }
 }
 
-/// Decimates `mesh` in-place using two-stage topology-preserving,
-/// normal-preserving, exact-crossing-guarded QEM edge collapses.
-///
-/// When `settings.max_error <= 0.0` (or `!settings.max_error.is_finite()`),
-/// returns immediately leaving `mesh` untouched.
-pub fn decimate_mesh(mesh: &mut Mesh, settings: &DecimateSettings) -> DecimateStats {
+fn decimate_mesh_inner(
+    mesh: &mut Mesh,
+    settings: &DecimateSettings,
+    oracle: Option<&dyn FieldOracle>,
+) -> DecimateStats {
     let tris_before = mesh.triangles.len();
     if tris_before == 0 || !(settings.max_error > 0.0) || !settings.max_error.is_finite() {
         return DecimateStats {
             tris_before,
             tris_after: tris_before,
             collapses: 0,
+            flips: 0,
         };
     }
 
-    // Stage 1: Exact zero-sweep planar & straight-crease collapse (no BVH).
+    let raw_median_area = compute_median_area(mesh);
+    let max_area_weight = (2.0 * raw_median_area).max(1e-18);
+
+    // Stage 1: Exact zero-sweep planar & straight-crease collapse (no BVH),
+    // with flat-face valence capped at `STAGE1_MAX_VALENCE`.
     let mut dec1 = Decimator::new(mesh, false);
     let c1 = dec1.run_stage1_exact_planar(settings);
     *mesh = dec1.into_mesh();
 
-    // Stage 2: Curved QEM collapse with dynamic BVH + exact crossing guard
-    // on the compacted post-Stage-1 mesh.
+    // Build dynamic BVH once on the compacted post-Stage-1 mesh and run
+    // Stage 1b (pre-QEM flips) -> balanced quadrics -> Stage 2 (QEM) ->
+    // Stage 3 (post-QEM flips).
     let mut dec2 = Decimator::new(mesh, true);
+    if let Some(orc) = oracle {
+        dec2.refresh_oracle(orc);
+    }
+    let f1 = dec2.run_edge_flips(settings, oracle);
+
+    dec2.rebuild_balanced_quadrics(max_area_weight);
     let c2 = dec2.run_stage2_qem(settings);
+
+    if let Some(orc) = oracle {
+        dec2.refresh_oracle(orc);
+    }
+    let f2 = dec2.run_edge_flips(settings, oracle);
     *mesh = dec2.into_mesh();
 
     let tris_after = mesh.triangles.len();
@@ -2061,5 +2994,47 @@ pub fn decimate_mesh(mesh: &mut Mesh, settings: &DecimateSettings) -> DecimateSt
         tris_before,
         tris_after,
         collapses: c1 + c2,
+        flips: f1 + f2,
     }
+}
+
+/// Decimates `mesh` in-place using topology-preserving, normal-preserving,
+/// exact-crossing-guarded QEM edge collapses and conservative near-coplanar
+/// edge flips.
+///
+/// When a [`BoundShape`] is available, prefer [`decimate_mesh_with_shape`] so
+/// `grad_f` and `f` guide edge flips and heal severe raw sliver fins.
+///
+/// When `settings.max_error <= 0.0` (or `!settings.max_error.is_finite()`),
+/// returns immediately leaving `mesh` untouched.
+pub fn decimate_mesh(mesh: &mut Mesh, settings: &DecimateSettings) -> DecimateStats {
+    decimate_mesh_inner(mesh, settings, None)
+}
+
+/// Decimates `mesh` in-place using the full `grad_f`-guided pipeline:
+/// Stage 1 exact zero-sweep planar collapse, Stage 1b pre-QEM `grad_f`-guided
+/// crossing-guarded edge flips, Stage 2 MeshLab-style area-integrated QEM
+/// collapse with area-capped balanced quadrics and sharp-crease protection,
+/// and Stage 3 post-QEM `grad_f`-guided crossing-guarded edge flips.
+///
+/// `b` should be the same [`BoundShape`] from which `mesh` was extracted.
+/// When `settings.max_error <= 0.0` (or `!settings.max_error.is_finite()`),
+/// returns immediately leaving `mesh` untouched.
+pub fn decimate_mesh_with_shape<F: Function + RenderHints + Clone>(
+    mesh: &mut Mesh,
+    b: &BoundShape<F, f32>,
+    settings: &DecimateSettings,
+    threads: Option<&ThreadPool>,
+) -> DecimateStats {
+    let tris_before = mesh.triangles.len();
+    if tris_before == 0 || !(settings.max_error > 0.0) || !settings.max_error.is_finite() {
+        return DecimateStats {
+            tris_before,
+            tris_after: tris_before,
+            collapses: 0,
+            flips: 0,
+        };
+    }
+    let oracle = ShapeOracle::new(b, threads);
+    decimate_mesh_inner(mesh, settings, Some(&oracle))
 }

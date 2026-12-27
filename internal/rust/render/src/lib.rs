@@ -23,7 +23,7 @@ use fidget::{
 };
 use fidget_mesh::{
     simplex::{
-        decimate_mesh, DecimateSettings, SimplexGrid, SimplexSettings,
+        decimate_mesh_with_shape, DecimateSettings, SimplexGrid, SimplexSettings,
         DEFAULT_DECIMATE_TOLERANCE_FRAC, MAX_SIMPLEX_DEPTH,
     },
     Octree, Settings as MeshSettings,
@@ -656,7 +656,39 @@ fn canvas_mesh_stl_simplex_inner(
         }
     }
 
-    let world_to_model = world_to_model_from_bbox(bbox_min, bbox_max);
+    // Build exact 1:1:1 isotropic cubic cells from the longest bbox extent
+    // while clipping the octree to the requested world bbox via
+    // `clip_canonical`. This eliminates pancake flaps on anisotropic parts
+    // (such as `conrod` and `bolt_seat`) and avoids subdividing empty space
+    // outside thin dimensions.
+    let cx = 0.5 * (bbox_min[0] + bbox_max[0]);
+    let cy = 0.5 * (bbox_min[1] + bbox_max[1]);
+    let cz = 0.5 * (bbox_min[2] + bbox_max[2]);
+    let dx = (bbox_max[0] - bbox_min[0]).max(0.0);
+    let dy = (bbox_max[1] - bbox_min[1]).max(0.0);
+    let dz = (bbox_max[2] - bbox_min[2]).max(0.0);
+    let longest = dx.max(dy).max(dz);
+    let half = if longest > 0.0 {
+        0.5 * longest
+    } else {
+        f32::EPSILON
+    };
+    let mut world_to_model = nalgebra::Matrix4::<f32>::identity();
+    world_to_model[(0, 0)] = half;
+    world_to_model[(1, 1)] = half;
+    world_to_model[(2, 2)] = half;
+    world_to_model[(0, 3)] = cx;
+    world_to_model[(1, 3)] = cy;
+    world_to_model[(2, 3)] = cz;
+
+    let clip_canonical = if dx < longest || dy < longest || dz < longest {
+        let hx = (0.5 * dx / half).clamp(0.0, 1.0);
+        let hy = (0.5 * dy / half).clamp(0.0, 1.0);
+        let hz = (0.5 * dz / half).clamp(0.0, 1.0);
+        Some(([-hx, -hy, -hz], [hx, hy, hz]))
+    } else {
+        None
+    };
 
     // Phase signals: progress_cb(phase, 0) where total=0 means "phase indicator".
     // Phase 1 = building simplex grid, 2 = extracting & decimating simplex mesh,
@@ -674,6 +706,7 @@ fn canvas_mesh_stl_simplex_inner(
     let settings = SimplexSettings {
         depth: depth as u8,
         world_to_model,
+        clip_canonical,
         progress: Some(grid_progress),
         ..Default::default()
     };
@@ -683,7 +716,7 @@ fn canvas_mesh_stl_simplex_inner(
     // matching canvas_mesh_stl.
     let use_vm = ctx.contains_mesh_oracle(node);
     let build_err_code = if shape_vars.is_empty() { -23 } else { -24 };
-    let (mut mesh, mean_cell_extent) = if use_vm {
+    let mesh = if use_vm {
         let shape = match VmShape::new(ctx, node) {
             Ok(s) => s,
             Err(_) => return build_render_error(-20),
@@ -698,9 +731,21 @@ fn canvas_mesh_stl_simplex_inner(
         };
         let cell_h = grid.mean_cell_extent();
         progress_cb(2, 0);
-        let m = grid.extract_mesh(&bound, settings.threads);
+        let mut m = grid.extract_mesh(&bound, settings.threads);
         drop(grid);
-        (m, cell_h)
+        let max_error = if simplify_tol < 0.0 {
+            DEFAULT_DECIMATE_TOLERANCE_FRAC * cell_h
+        } else {
+            simplify_tol
+        };
+        if max_error > 0.0 && max_error.is_finite() {
+            let dec_settings = DecimateSettings {
+                max_error,
+                ..Default::default()
+            };
+            decimate_mesh_with_shape(&mut m, &bound, &dec_settings, settings.threads);
+        }
+        m
     } else {
         let shape = match fidget::jit::JitShape::new(ctx, node) {
             Ok(s) => s,
@@ -716,23 +761,22 @@ fn canvas_mesh_stl_simplex_inner(
         };
         let cell_h = grid.mean_cell_extent();
         progress_cb(2, 0);
-        let m = grid.extract_mesh(&bound, settings.threads);
+        let mut m = grid.extract_mesh(&bound, settings.threads);
         drop(grid);
-        (m, cell_h)
-    };
-
-    let max_error = if simplify_tol < 0.0 {
-        DEFAULT_DECIMATE_TOLERANCE_FRAC * mean_cell_extent
-    } else {
-        simplify_tol
-    };
-    if max_error > 0.0 && max_error.is_finite() {
-        let dec_settings = DecimateSettings {
-            max_error,
-            ..Default::default()
+        let max_error = if simplify_tol < 0.0 {
+            DEFAULT_DECIMATE_TOLERANCE_FRAC * cell_h
+        } else {
+            simplify_tol
         };
-        decimate_mesh(&mut mesh, &dec_settings);
-    }
+        if max_error > 0.0 && max_error.is_finite() {
+            let dec_settings = DecimateSettings {
+                max_error,
+                ..Default::default()
+            };
+            decimate_mesh_with_shape(&mut m, &bound, &dec_settings, settings.threads);
+        }
+        m
+    };
 
     progress_cb(3, 0);
     let mut stl_bytes: Vec<u8> = Vec::new();
@@ -2193,5 +2237,59 @@ mod tests {
 
         assert!(raw_tris > 1000, "expected dense raw cube mesh, got {raw_tris}");
         assert_eq!(dec_tris, 12, "expected decimated cube to collapse to 12 tris, got {dec_tris}");
+    }
+
+    #[test]
+    fn ffi_canvas_mesh_stl_simplex_isotropic_anisotropic_bbox() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear();
+        let x = new_x();
+        let y = new_y();
+        let z = new_z();
+        // Long thin bar: [-40.25, 40.25] x [-12.25, 12.25] x [-4.25, 4.25]
+        // (~10:3:1 aspect ratio, off-grid faces).
+        let bx = tree_sub(tree_abs(x), new_const(40.25));
+        let by = tree_sub(tree_abs(y), new_const(12.25));
+        let bz = tree_sub(tree_abs(z), new_const(4.25));
+        let bar = tree_max(tree_max(bx, by), bz);
+        let canvas_index = build_canvas(bar);
+
+        let result = canvas_mesh_stl_simplex(
+            canvas_index,
+            5,
+            -48.0, -16.0, -8.0,
+            48.0, 16.0, 8.0,
+            noop_progress,
+        );
+        assert_eq!(result.code, 0);
+        let bytes = unsafe { std::slice::from_raw_parts(result.data, result.len) };
+        let tri_count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+        assert!(tri_count >= 12, "expected valid bar mesh, got {tri_count} tris");
+        let mut vol6 = 0.0f64;
+        for i in 0..tri_count {
+            let off = 84 + i * 50 + 12;
+            let read_v = |v_idx: usize| -> [f64; 3] {
+                let base = off + v_idx * 12;
+                [
+                    f64::from(f32::from_le_bytes(bytes[base..base + 4].try_into().unwrap())),
+                    f64::from(f32::from_le_bytes(bytes[base + 4..base + 8].try_into().unwrap())),
+                    f64::from(f32::from_le_bytes(bytes[base + 8..base + 12].try_into().unwrap())),
+                ]
+            };
+            let a = read_v(0);
+            let b = read_v(1);
+            let c = read_v(2);
+            vol6 += a[0] * (b[1] * c[2] - b[2] * c[1])
+                - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+        render_result_free(result);
+        let vol = vol6 / 6.0;
+        let expected = 80.5 * 24.5 * 8.5; // 16764.125
+        let rel_err = (vol - expected).abs() / expected;
+        assert!(
+            rel_err < 1e-3,
+            "anisotropic bar volume mismatch: got {vol}, expected {expected} (rel_err={rel_err:.4e})"
+        );
     }
 }

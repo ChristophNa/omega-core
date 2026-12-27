@@ -5,7 +5,7 @@ use fidget_mesh::{
     Mesh,
     simplex::{
         DEFAULT_DECIMATE_TOLERANCE_FRAC, DecimateSettings, SimplexGrid,
-        SimplexSettings, decimate_mesh,
+        SimplexSettings, decimate_mesh, decimate_mesh_with_shape,
     },
 };
 use nalgebra::{Matrix4, Vector3};
@@ -259,4 +259,91 @@ fn decimate_clipped_open_mesh_preserves_boundary() {
     assert_eq!(topo.collapsed_tris, 0);
     // Boundary edges are pinned so the exact open boundary edge count is preserved.
     assert_eq!(topo.open_edges, raw_topo.open_edges);
+}
+
+#[test]
+fn decimate_with_shape_flips_curved_fin_and_preserves_thin_plate() {
+    // 1. Curved cylinder decimated via `decimate_mesh_with_shape`: verifies
+    //    `grad_f`-guided edge flips fire, FE quality stays high, and topology
+    //    + volume remain exact.
+    let cyl = ((Tree::x().square() + Tree::y().square()).sqrt() - 5.0)
+        .max(Tree::z().abs() - 3.0);
+    let shape = VmShape::from(cyl);
+    let bound = shape.try_into().expect("no vars");
+    let settings = SimplexSettings {
+        depth: 5,
+        world_to_model: world_to_model_box(8.0),
+        ..Default::default()
+    };
+    let grid = SimplexGrid::build(&bound, &settings).unwrap();
+    let max_error = DEFAULT_DECIMATE_TOLERANCE_FRAC * grid.mean_cell_extent();
+    let mut mesh = grid.extract_mesh(&bound, settings.threads);
+    let raw_tris = mesh.triangles.len();
+
+    let stats = decimate_mesh_with_shape(
+        &mut mesh,
+        &bound,
+        &DecimateSettings {
+            max_error,
+            ..Default::default()
+        },
+        settings.threads,
+    );
+    assert!(stats.tris_after * 8 < raw_tris);
+    assert!(
+        stats.flips > 0,
+        "expected grad_f-guided edge flips on curved cylinder"
+    );
+    let topo = inspect_mesh(&mesh);
+    assert_eq!(topo.open_edges, 0);
+    assert_eq!(topo.non_manifold_edges, 0);
+    assert_eq!(topo.flipped_edges, 0);
+    assert_eq!(topo.collapsed_tris, 0);
+    let expected_vol = std::f64::consts::PI * 25.0 * 6.0;
+    let rel_err = (topo.signed_volume - expected_vol).abs() / expected_vol;
+    assert!(rel_err < 1e-2, "cylinder volume rel_err={rel_err}");
+
+    // 2. Sub-cell thin plate (`plate05`): edge flips and QEM must NOT shave
+    //    perimeter bevels into flat faces (volume must remain accurate to 128).
+    let plate = ((Tree::z() - 0.43).abs() - 0.25)
+        .max(Tree::x().abs() - 8.0)
+        .max(Tree::y().abs() - 8.0);
+    let p_shape = VmShape::from(plate);
+    let p_bound = p_shape.try_into().expect("no vars");
+    let p_settings = SimplexSettings {
+        depth: 5,
+        world_to_model: world_to_model_box(16.0),
+        ..Default::default()
+    };
+    let p_grid = SimplexGrid::build(&p_bound, &p_settings).unwrap();
+    let p_max_err = DEFAULT_DECIMATE_TOLERANCE_FRAC * p_grid.mean_cell_extent();
+    let mut p_mesh = p_grid.extract_mesh(&p_bound, p_settings.threads);
+    let raw_plate_vol = inspect_mesh(&p_mesh).signed_volume;
+
+    let _p_stats = decimate_mesh_with_shape(
+        &mut p_mesh,
+        &p_bound,
+        &DecimateSettings {
+            max_error: p_max_err,
+            ..Default::default()
+        },
+        p_settings.threads,
+    );
+    let p_topo = inspect_mesh(&p_mesh);
+    assert_eq!(p_topo.open_edges, 0);
+    assert_eq!(p_topo.non_manifold_edges, 0);
+    assert_eq!(p_topo.flipped_edges, 0);
+    assert_eq!(p_topo.collapsed_tris, 0);
+    assert!(
+        (p_topo.signed_volume - 128.0).abs() / 128.0 < 0.05,
+        "plate05 volume drifted: got {:.3} (raw {:.3}, expected 128.0)",
+        p_topo.signed_volume,
+        raw_plate_vol
+    );
+    assert!(
+        (p_topo.signed_volume - raw_plate_vol).abs() / raw_plate_vol < 1e-2,
+        "edge flips / QEM shaved plate05: raw {:.3} -> dec {:.3}",
+        raw_plate_vol,
+        p_topo.signed_volume
+    );
 }
