@@ -27,7 +27,7 @@ type MeshOptions struct {
 	// bounded (ReturnBox), else the box the field fills, found by sampling as gsl compile
 	// --bbox auto finds it, with defs applied.
 	Region *[6]float64
-	// Algorithm is "mdc-repair", "mdc" or "marching-cubes"; "" takes "mdc-repair".
+	// Algorithm is "mdc-repair", "mdc", "marching-cubes", or "simplex"; "" takes "mdc-repair".
 	Algorithm string
 	// Time is the animation time, in seconds, the field is meshed at.
 	Time float64

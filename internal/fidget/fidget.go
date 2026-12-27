@@ -193,6 +193,7 @@ c_int voxel_ssao(uint32_t width, uint32_t height, uint32_t depth,
                  const uint32_t* depth_in, const float* normal_in, float* out);
 
 RenderResult canvas_mesh_stl(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
+RenderResult canvas_mesh_stl_simplex(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_marching_cubes(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 void         render_result_free(RenderResult result);
 
@@ -508,6 +509,35 @@ func MeshStl(canvasIndex CanvasIndex, subdivisionLevel int, bbox [6]float32, pro
 	}
 
 	return nil, fmt.Errorf("mesh stl failed: %d", result.code)
+}
+
+// MeshStlSimplex generates a binary STL mesh using the Quality-Guarded Simplex Mesher
+// (bounded QEF, uniform-depth halo octree, 48-tet marching, and unified ON == IN
+// Shewchuk snapping). `subdivisionLevel` is the uniform octree depth and `bbox` is
+// the world-space [xmin, ymin, zmin, xmax, ymax, zmax] meshing region.
+func MeshStlSimplex(canvasIndex CanvasIndex, subdivisionLevel int, bbox [6]float32, progressFn ProgressFunc) ([]byte, error) {
+	setProgressFunc(progressFn)
+	defer setProgressFunc(nil)
+
+	result := C.canvas_mesh_stl_simplex(C.CanvasIndex(canvasIndex), C.int(subdivisionLevel),
+		C.float(bbox[0]), C.float(bbox[1]), C.float(bbox[2]),
+		C.float(bbox[3]), C.float(bbox[4]), C.float(bbox[5]),
+		C.ProgressCallback(C.goProgressCallback))
+	defer C.render_result_free(result)
+
+	safeSlice := make([]byte, result.len)
+	if result.len > 0 {
+		unsafeSlice := unsafe.Slice(result.data, result.len)
+		for i := range int(result.len) {
+			safeSlice[i] = byte(unsafeSlice[i])
+		}
+	}
+
+	if result.code == 0 {
+		return safeSlice, nil
+	}
+
+	return nil, fmt.Errorf("mesh stl simplex failed: %d", result.code)
 }
 
 // ProgressFunc is called with (completed, total) slice counts during marching cubes.

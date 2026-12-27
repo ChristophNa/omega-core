@@ -154,7 +154,7 @@ func WithBboxPadCells(cells int) Option {
 	}
 }
 
-// WithAlgorithm selects the polygonization algorithm ("marching-cubes" or "mdc").
+// WithAlgorithm selects the polygonization algorithm ("mdc-repair", "mdc", "marching-cubes", or "simplex").
 func WithAlgorithm(algo string) Option {
 	return func(o *options) {
 		o.algo = algo

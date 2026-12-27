@@ -1,0 +1,2 @@
+// Regular octahedron with 4 planes meeting at each apex (exact volume = 4/3 * 10^3).
+return (abs(p.x) + abs(p.y) + abs(p.z) - 10) / sqrt(3);

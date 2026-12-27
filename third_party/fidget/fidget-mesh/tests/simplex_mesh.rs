@@ -893,3 +893,33 @@ fn simplex_mesh_anisotropic_reflected_empty_solid_and_cancel() {
     cancel.cancel();
     assert!(grid.extract_mesh_cancellable(&sphere, None, &cancel).is_none());
 }
+
+#[test]
+fn simplex_mesh_sphere_tangent_pinch_rejection_stays_clean() {
+    // Sphere of radius 5 centered at (0, 0, 5) tangent to a 16x16x4 slab
+    // at z = 0: vertices on z = 0 near the tangency point have f == 0.0 and
+    // must be rejected by the local 2-manifold guard without collapsing
+    // incident unsnapped edge crossings to identical f32 coordinates.
+    let ball = (Tree::x().square()
+        + Tree::y().square()
+        + (Tree::z() - 5.0).square())
+    .sqrt()
+        - 5.0;
+    let slab = (Tree::x().abs() - 8.0)
+        .max(Tree::y().abs() - 8.0)
+        .max((Tree::z() + 2.0).abs() - 2.0);
+    let shape_tree = ball.min(slab);
+
+    let bbox = world_to_model_from_bbox([-16.0, -16.0, -16.0], [16.0, 16.0, 16.0]);
+    let mesh = build_and_extract(shape_tree, 5, bbox);
+    let stats = assert_clean_closed_mesh("sphere_tangent", &mesh);
+
+    let expected_vol =
+        (4.0 / 3.0) * std::f64::consts::PI * 125.0 + 16.0 * 16.0 * 4.0;
+    let rel_err = (stats.signed_volume - expected_vol).abs() / expected_vol;
+    assert!(
+        rel_err < 1e-2,
+        "sphere_tangent volume mismatch: got {}, expected {expected_vol} (rel_err={rel_err:.4e})",
+        stats.signed_volume
+    );
+}

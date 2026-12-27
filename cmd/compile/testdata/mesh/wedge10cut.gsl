@@ -1,0 +1,7 @@
+// Tilted 10-degree wedge truncated at x <= 3 (thin flat nose that triggers
+// runaway QEF extrapolation in Dual Contouring).
+half = radians(5);
+top = (p.x - 6) * sin(half) + p.y * cos(half);
+bot = (p.x - 6) * sin(half) - p.y * cos(half);
+wedge = max(top, bot, -p.x - 6, p.x - 3, abs(p.z) - 5);
+return transform.rotateZ(transform.rotateY(transform.rotateX(wedge, 0.22), -0.35), 0.19);

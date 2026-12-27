@@ -1,0 +1,5 @@
+// 16 mm cube with a sub-cell 0.5 mm through-slot cut along z in [0.18, 0.68]
+// for x >= -2 (exact volume = 4096 - 80 = 4016 mm^3).
+block = max(abs(p.x), abs(p.y), abs(p.z)) - 8;
+slot = max(abs(p.z - 0.43) - 0.25, -(p.x + 2));
+return max(block, -slot);

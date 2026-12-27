@@ -1,0 +1,124 @@
+@scene(320, 10)
+
+// A connecting rod in two parts, the rod and its bolted cap, driven by twenty
+// sliders. The big end (the crank pin's) is centred on the origin, the small
+// end (the piston pin's) lies along +X, and both bores run along Z. Lengths are
+// in mm.
+//
+// The part is built in four steps: draw the outline seen from above, give it
+// its thicknesses, cut everything that is cut, then saw it in two.
+
+// ---- Parameters ----
+
+// Overall
+@range(80, 200) centerDistance = 120.0;   // bore centre to bore centre
+
+// Big end
+@range(30, 60) bigBoreDia = 40.0;
+@range(5, 14) bigEndWall = 8.0;           // radial wall round the bore
+@range(14, 36) bigEndWidth = 22.0;        // along the bore
+
+// Small end
+@range(10, 30) smallBoreDia = 18.0;
+@range(4, 12) smallEndWall = 6.0;
+@range(14, 36) smallEndWidth = 22.0;
+
+// Shank, an I-beam that tapers from the big end to the small one
+@range(20, 36) shankWidthBig = 26.0;      // its width at the big end's centre
+@range(14, 28) shankWidthSmall = 18.0;    // its width at the small end's centre
+@range(8, 30) shankThickness = 14.0;      // along Z
+@range(2, 8) webThickness = 4.0;          // between the two pockets
+@range(2, 6) flangeWidth = 4.0;           // the rim left all round each pocket
+@range(2, 20) shankFillet = 10.0;         // where the shank runs into the ends
+
+// Edges
+@range(0, 2) edgeRound = 1.0;             // outside edges
+@range(0, 2) boreChamfer = 1.0;           // lead-in on both bores
+
+// Cap and bolts
+@range(4, 8) boltDia = 6.0;
+@range(2, 6) boltWall = 3.0;              // bore to bolt hole, and bolt hole to outside
+@range(16, 40) bossLength = 26.0;         // clamped length, bolt head to nut
+@range(0, 2) splitGap = 0.4;              // the saw cut between rod and cap
+@range(0, 0.5) holeClearance = 0.20;      // added to every hole's radius, for printing
+
+// ---- Derived dimensions ----
+
+bigBoreR = bigBoreDia / 2 + holeClearance;
+smallBoreR = smallBoreDia / 2 + holeClearance;
+boltHoleR = boltDia / 2 + holeClearance;
+boltOffset = bigBoreR + boltWall + boltHoleR;      // bolt axis from the centreline
+bossHalfWidth = boltOffset + boltHoleR + boltWall;
+boltSeatR = 1.1 * boltDia;                         // clears an ISO 7089 washer
+
+// The shank is never thicker than the ends it joins.
+plateThickness = min(shankThickness, bigEndWidth, smallEndWidth);
+stepFillet = 0.75 * (min(bigEndWidth, smallEndWidth) - plateThickness) / 2;
+
+// ---- 1. Outline, in the XY plane ----
+
+bigEye = circleXY([0, 0], bigBoreDia / 2 + bigEndWall);
+smallEye = circleXY([centerDistance, 0], smallBoreDia / 2 + smallEndWall);
+
+shankTaper = profileXY([
+  [0, -shankWidthBig / 2],
+  [centerDistance, -shankWidthSmall / 2],
+  [centerDistance, shankWidthSmall / 2],
+  [0, shankWidthBig / 2]]);
+
+// The bosses either side of the big bore that carry the bolts.
+bossBlock = max(abs(p.x) - bossLength / 2, abs(p.y) - bossHalfWidth);
+bigOutline = unionRound(bigEye, bossBlock, 3.0);
+
+outline = unionRound(bigOutline, smallEye, shankTaper, shankFillet);
+
+// ---- 2. Thickness: a plate, and a thicker end at each bore ----
+
+thicken(section, thickness) {
+  return extrude(section, -thickness / 2, thickness / 2, intersectRound(edgeRound));
+}
+
+plate = thicken(outline, plateThickness);
+bigEnd = thicken(bigOutline, bigEndWidth);
+smallEnd = thicken(smallEye, smallEndWidth);
+
+// The fillet is kept inside the outline, so it only fills the step up from the
+// shank to each end and leaves the ends' own walls alone.
+blank = max(unionRound(plate, bigEnd, smallEnd, stepFillet), outline);
+
+// ---- 3. Cuts ----
+
+// The pockets leave flangeWidth of metal all round and webThickness between.
+pockets = intersectRound([
+  shankTaper + flangeWidth,
+  flangeWidth - bigEye,
+  flangeWidth - smallEye,
+  webThickness / 2 - abs(p.z)], flangeWidth / 2);
+
+bores = min(
+  cylinderZ([0, 0, 0], bigBoreR),
+  cylinderZ([centerDistance, 0, 0], smallBoreR));
+
+// abs(p.y) mirrors one bolt to both sides of the bore.
+boltRadial = length([abs(p.y) - boltOffset, p.z]);
+boltHoles = boltRadial - boltHoleR;
+boltSeats = max(boltRadial - boltSeatR, bossLength / 2 - abs(p.x));
+
+machined = max(
+  differenceChamfer(max(blank, -pockets), bores, boreChamfer),
+  -boltHoles,
+  -boltSeats);
+
+// ---- 4. Split into rod and cap ----
+
+rod = max(machined, splitGap / 2 - p.x);
+cap = max(machined, splitGap / 2 + p.x);
+
+rodMat, rodColor = metal.steel();
+rod.material = rodMat;
+rod.color = rodColor;
+capMat, capColor = metal.brass();
+cap.material = capMat;
+cap.color = capColor;
+
+return rod, cap;

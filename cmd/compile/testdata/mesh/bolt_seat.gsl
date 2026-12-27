@@ -1,0 +1,30 @@
+// Issue #2, case "bolt seat": the conrod's big end cut down to what still folds
+// with cell merging switched off. A disc (the eye) joined to a block (the boss)
+// by a 3 mm round, 22 mm thick, and a counterbore along x cut from the boss's
+// end face x = 13 outward. The round bulges past x = 13, so under the
+// counterbore's floor a thin tail of it is left: 0.35 mm thick at y = 26.4,
+// thinning to nothing at y = 28.14 where the round meets the face. Meshed on
+// the conrod's own grid (cells 0.365 x 0.179 x 0.055 mm):
+//
+//   gsl compile -t stl --subdivision 9 --bbox=-41.36328125,-45.778125,-14.0546875,145.36328125,45.778125,14.0546875 bolt_seat.gsl
+//
+// Measured with the exact crossing check (internal/meshcheck):
+//   - omega as it is: 21 crossing pairs, near the counterbore's floor.
+//   - cell merging off (an experiment on this branch), no fold repair: 6 pairs,
+//     at the tail's end, (13.0, 27.65, +-6.5) mm, up to 0.02 mm deep. With the
+//     fold repair: 5 pairs near (13.3, 26.6, -6.6) mm, as in the conrod.
+//   - libfive's mesher on the same field and grid, no merging: 82 pairs, among
+//     them the same spots at the tail's end.
+//   - on a cubic grid of 0.18 mm cells: omega as it is, none; merging off
+//     without the repair, 14 pairs; libfive, 26; all at the tail's end. A tail
+//     that thins to nothing is thinner than a cell somewhere at any size.
+//   - the tail is part of the exact solid (the field is -0.032 at
+//     (13.04, 27.4, -7.0) mm). Starting the cut at x = 12.5 removes it, and
+//     merging off then gives no crossings on either grid; omega as it is still
+//     gives 12 pairs elsewhere, the kind merging causes.
+eye = length([p.x, p.y]) - 28;
+boss = max(abs(p.x) - 13, abs(p.y) - 32.6);
+slab = max(unionRound(eye, boss, 3.0), abs(p.z) - 11);
+seat = max(length([p.y - 26.4, p.z]) - 6.6, 13 - p.x);
+bigEnd = max(slab, -seat);
+return bigEnd;

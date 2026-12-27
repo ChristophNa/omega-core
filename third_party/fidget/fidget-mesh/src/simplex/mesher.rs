@@ -210,7 +210,7 @@ impl SimplexGrid {
 
         // Stage 1b: Parallel exact edge root-finding in `f64` via bulk
         // `FloatSliceEval` (bisection to < 1e-12 edge + linear interpolation).
-        let edge_cuts = find_edge_crossings(
+        let (edge_cuts, edge_ts) = find_edge_crossings(
             b,
             verts,
             &sign_edges_packed,
@@ -252,6 +252,12 @@ impl SimplexGrid {
             &on_surface,
             &sign_edges_packed,
             &edge_cuts,
+            &edge_ts,
+            if alpha.is_finite() && alpha > 0.0 {
+                alpha
+            } else {
+                0.0
+            },
         );
 
         Some(mesh)
@@ -267,9 +273,9 @@ fn find_edge_crossings<F: Function + RenderHints + Clone>(
     sign_edges: &[u64],
     threads: Option<&ThreadPool>,
     cancel: &CancelToken,
-) -> Option<Vec<[f64; 3]>> {
+) -> Option<(Vec<[f64; 3]>, Vec<f64>)> {
     if sign_edges.is_empty() {
-        return Some(vec![]);
+        return Some((vec![], vec![]));
     }
 
     let mut base_rh = RenderHandle::new(b.shape().clone());
@@ -282,7 +288,7 @@ fn find_edge_crossings<F: Function + RenderHints + Clone>(
          float_eval: &mut ShapeBulkEval<F::FloatSliceEval>,
          tape_storage: &mut Vec<F::TapeStorage>,
          chunk: &[u64]|
-         -> Option<Vec<[f64; 3]>> {
+         -> Option<(Vec<[f64; 3]>, Vec<f64>)> {
             if cancel.is_cancelled() {
                 return None;
             }
@@ -410,6 +416,7 @@ fn find_edge_crossings<F: Function + RenderHints + Clone>(
             }
 
             let mut cuts = Vec::with_capacity(n);
+            let mut ts = Vec::with_capacity(n);
             for i in 0..n {
                 let t = if t_lo[i] == t_hi[i] {
                     t_lo[i]
@@ -430,11 +437,12 @@ fn find_edge_crossings<F: Function + RenderHints + Clone>(
                     0.5 * (t_lo[i] + t_hi[i])
                 };
                 cuts.push(lerp3(p_a[i], p_b[i], t));
+                ts.push(t);
             }
-            Some(cuts)
+            Some((cuts, ts))
         };
 
-    let chunks: Vec<Vec<[f64; 3]>> = if let Some(threads) = threads {
+    let chunks: Vec<(Vec<[f64; 3]>, Vec<f64>)> = if let Some(threads) = threads {
         threads.run(|| {
             sign_edges
                 .par_chunks(ROOT_CHUNK_SIZE)
@@ -464,11 +472,13 @@ fn find_edge_crossings<F: Function + RenderHints + Clone>(
             .collect::<Option<Vec<_>>>()?
     };
 
-    let mut out = Vec::with_capacity(sign_edges.len());
-    for c in chunks {
-        out.extend(c);
+    let mut out_cuts = Vec::with_capacity(sign_edges.len());
+    let mut out_ts = Vec::with_capacity(sign_edges.len());
+    for (c, t) in chunks {
+        out_cuts.extend(c);
+        out_ts.extend(t);
     }
-    Some(out)
+    Some((out_cuts, out_ts))
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -860,6 +870,7 @@ fn emit_tet_nodes(
 ////////////////////////////////////////////////////////////////////////////////
 // Stage 3: Final Marching Tetrahedra Emission
 
+#[allow(clippy::too_many_arguments)]
 fn emit_marching_tetrahedra(
     tets: &[[u32; 4]],
     cur_pos: &[[f64; 3]],
@@ -867,6 +878,8 @@ fn emit_marching_tetrahedra(
     on_surface: &[bool],
     sign_edges: &[u64],
     edge_cuts: &[[f64; 3]],
+    edge_ts: &[f64],
+    alpha: f64,
 ) -> Mesh {
     let mut vert_mesh_id = vec![u32::MAX; cur_pos.len()];
     let mut edge_mesh_id = vec![u32::MAX; sign_edges.len()];
@@ -901,7 +914,36 @@ fn emit_marching_tetrahedra(
             let id = &mut edge_mesh_id[e_idx];
             if *id == u32::MAX {
                 let next = out.vertices.len();
-                let p = edge_cuts[e_idx];
+                let mut p = edge_cuts[e_idx];
+                if alpha > 0.0 {
+                    // If a near-vertex snap was rejected (e.g. at a geometric
+                    // tangency/pinch or sharp knife edge), keeping the crossing
+                    // strictly away from both unsnapped endpoints prevents
+                    // distinct incident edges from collapsing or ULP-inverting
+                    // under float32 STL quantization.
+                    let (a, b) = if va < vb { (va, vb) } else { (vb, va) };
+                    let pa = cur_pos[a as usize];
+                    let pb = cur_pos[b as usize];
+                    let edge_len = dist(pa, pb);
+                    if edge_len > 0.0 {
+                        let max_coord = pa[0]
+                            .abs()
+                            .max(pa[1].abs())
+                            .max(pa[2].abs())
+                            .max(pb[0].abs())
+                            .max(pb[1].abs())
+                            .max(pb[2].abs());
+                        let ulp_f32 = (f64::from(f32::EPSILON) * max_coord)
+                            .max(f64::from(f32::MIN_POSITIVE));
+                        let t_min = (2e-4_f64.max(16.0 * ulp_f32 / edge_len))
+                            .min(alpha)
+                            .min(0.05);
+                        let t = edge_ts[e_idx];
+                        if t < t_min || t > 1.0 - t_min {
+                            p = lerp3(pa, pb, t.clamp(t_min, 1.0 - t_min));
+                        }
+                    }
+                }
                 out.vertices
                     .push(nalgebra::Vector3::new(p[0] as f32, p[1] as f32, p[2] as f32));
                 *id = next as u32;
