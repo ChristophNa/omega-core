@@ -117,6 +117,19 @@ func TestParseFlags_MeshingOptions(t *testing.T) {
 	assert.Equal(t, 2.5, cfg.Time)
 }
 
+func TestParseFlags_AlgoValidation(t *testing.T) {
+	for _, algo := range []string{"mdc-repair", "mdc", "marching-cubes", "simplex"} {
+		t.Run(algo, func(t *testing.T) {
+			cfg, err := config.ParseFlags([]string{"--algo", algo, "model.gsl"})
+			require.NoError(t, err)
+			assert.Equal(t, algo, cfg.Algo)
+		})
+	}
+	_, err := config.ParseFlags([]string{"--algo", "unknown", "model.gsl"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unsupported --algo")
+}
+
 func TestParseFlags_InvalidBbox(t *testing.T) {
 	// Not enough components
 	_, err := config.ParseFlags([]string{"--bbox", "-10,10", "model.gsl"})

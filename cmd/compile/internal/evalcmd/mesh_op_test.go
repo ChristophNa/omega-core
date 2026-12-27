@@ -106,3 +106,31 @@ func TestMesh_WritesAGLBAndReportsItsBodies_MDCRepair(t *testing.T) {
 	require.True(t, len(data) > 20, "a file was written")
 	assert.Equal(t, "glTF", string(data[0:4]))
 }
+
+// TestMesh_WritesAGLBAndReportsItsBodies with the Quality-Guarded Simplex Mesher (simplex).
+func TestMesh_WritesAGLBAndReportsItsBodies_Simplex(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "parts", "ball.glb")
+	r, code := ask(t, document(t, ball), map[string]any{"op": "mesh", "out": out, "defs": "r = 5.0;", "subdivision": 5, "algorithm": "simplex"})
+	require.Equal(t, 0, code, r)
+	assert.Equal(t, out, r["out"])
+
+	region := r["region"].([]any)
+	require.Len(t, region, 6)
+	assert.True(t, number(t, region[0]) < -5 && number(t, region[3]) > 5, "the region %v holds the ball", region)
+
+	bodies := r["bodies"].([]any)
+	require.Len(t, bodies, 1)
+	body := bodies[0].(map[string]any)
+	assert.Equal(t, "ball", body["name"])
+	assert.Equal(t, 1.0, body["index"])
+	assert.Equal(t, 0.0, body["openEdges"])
+	assert.Equal(t, 0.0, body["nonManifoldEdges"])
+	assert.True(t, number(t, body["vertices"]) > 100 && number(t, body["triangles"]) > 100, "%v has a mesh", body)
+	exact := 4.0 / 3 * math.Pi * 125
+	near(t, exact, body["volumeMm3"], 0.02*exact)
+
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.True(t, len(data) > 20, "a file was written")
+	assert.Equal(t, "glTF", string(data[0:4]))
+}

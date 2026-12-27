@@ -61,7 +61,7 @@ func PrintUsage(w io.Writer) {
 	fmt.Fprintf(w, "        declared or inferred, when it is bounded; else the @scene box, an edge of\n")
 	fmt.Fprintf(w, "        its size centred on the origin, as the viewer frames it; else auto)\n")
 	fmt.Fprintf(w, "      --algo string\n")
-	fmt.Fprintf(w, "        Meshing algorithm (mdc-repair, mdc or marching-cubes) (default \"mdc-repair\")\n")
+	fmt.Fprintf(w, "        Meshing algorithm (mdc-repair, mdc, marching-cubes, or simplex) (default \"mdc-repair\")\n")
 	fmt.Fprintf(w, "      --coatings\n")
 	fmt.Fprintf(w, "        Mesh each surface moved out by its materials' coatings, the film each coat stands proud by\n")
 	fmt.Fprintf(w, "        (its build, material.withBuild), as the CPU renderer draws it\n")

@@ -12,6 +12,10 @@ import (
 // guided by the field just meshed.
 const AlgorithmMDCRepair = "mdc-repair"
 
+// AlgorithmSimplex is the Quality-Guarded Simplex Mesher (bounded QEF, uniform-depth halo octree,
+// 48-tet marching, and unified ON == IN Shewchuk snapping).
+const AlgorithmSimplex = "simplex"
+
 // PadBbox grows bbox by cells of an octree of depth subdivisionLevel over it, on every axis: room for a surface lying
 // on the box to fall inside the mesher's cells. The room is the mesh's own cells, so it halves with each level. An
 // axis of zero size takes its cell from the largest axis.
@@ -37,8 +41,9 @@ func PadBbox(bbox [6]float32, subdivisionLevel, cells int) [6]float32 {
 }
 
 // GenerateSTL meshes the union of treeIndices into binary STL bytes using
-// either "marching-cubes" or Manifold Dual Contouring ("mdc"), or MDC with
-// its folds repaired against the union's field (AlgorithmMDCRepair).
+// "marching-cubes", Manifold Dual Contouring ("mdc"), MDC with its folds
+// repaired against the union's field (AlgorithmMDCRepair), or the
+// Quality-Guarded Simplex Mesher (AlgorithmSimplex).
 // It assumes the caller holds fidget.Lock().
 func GenerateSTL(
 	treeIndices []TreeIndex,
@@ -60,7 +65,8 @@ func GenerateSTL(
 
 	var stlBytes []byte
 	var err error
-	if algorithm == "marching-cubes" {
+	switch algorithm {
+	case "marching-cubes":
 		marchingFn := func(completed, total uint32) {
 			if progressFn != nil {
 				progressFn(completed, total, "")
@@ -71,7 +77,41 @@ func GenerateSTL(
 		if err != nil {
 			return nil, fmt.Errorf("marching cubes failed to generate stl: %v", err)
 		}
-	} else {
+	case AlgorithmSimplex:
+		phaseNames := map[uint32]string{
+			1: "Building simplex grid",
+			2: "Extracting simplex mesh",
+			3: "Writing STL",
+		}
+		phaseStart := gotime.Now()
+		simplexFn := func(completed, total uint32) {
+			if total != 0 {
+				if progressFn != nil {
+					progressFn(completed, total, "")
+				}
+				return
+			}
+			elapsed := gotime.Since(phaseStart)
+			if name, ok := phaseNames[completed]; ok {
+				if completed > 1 {
+					log.Printf("simplex phase %d done in %s", completed-1, elapsed.Round(gotime.Millisecond))
+				}
+				if progressFn != nil {
+					progressFn(completed, total, fmt.Sprintf("%s...", name))
+				}
+				phaseStart = gotime.Now()
+			} else if completed == 4 {
+				log.Printf("simplex phase 3 done in %s", elapsed.Round(gotime.Millisecond))
+				if progressFn != nil {
+					progressFn(completed, total, "Done")
+				}
+			}
+		}
+		stlBytes, err = MeshStlSimplex(canvasIndex, subdivisionLevel, bbox, simplexFn)
+		if err != nil {
+			return nil, fmt.Errorf("simplex mesher failed to generate stl: %v", err)
+		}
+	default:
 		// MDC sends phase signals: (phase, 0) where total=0 means phase indicator.
 		phaseNames := map[uint32]string{
 			1: "Building octree",
