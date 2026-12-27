@@ -600,7 +600,7 @@ class Document:
              condition: str = "") -> Mesh:
         """Mesh the document's returns, each a body, into the ``.glb`` ``out``, with a normal per vertex taken from
         the field's gradient. ``region`` defaults to the box the field fills, ``subdivision`` to 9 and ``algorithm``
-        to ``"mdc-repair"`` (or ``"mdc"``, ``"marching-cubes"``), as ``gsl compile`` has them. ``coatings`` and
+        to ``"simplex"`` (or ``"mdc-repair"``, ``"mdc"``, ``"marching-cubes"``), as ``gsl compile`` has them. ``coatings`` and
         ``relief`` mesh each surface moved by its materials' coatings and relief, as ``gsl compile --coatings
         --relief`` (a ``condition`` other than as-built turns them on too); a region worked out for the part is
         then grown 3 mm, and the normals are the facets' average. Meshing is the slow question: ask it when a file

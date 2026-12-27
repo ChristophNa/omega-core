@@ -99,7 +99,8 @@ uint8, 1 where the hit transmits; rgb, 3 float32, the colour tone-mapped in line
 encoding); radiance, 3 float32, before tone mapping, 0 where glass. Where nothing is hit, each is 0. The response's
 "buffers" give each file's view, name, path, format, components and size.
 mesh's "region" defaults to the box the field fills (compile's --bbox auto), "subdivision" to 9 and "algorithm"
-to "mdc-repair" (or "mdc", "marching-cubes", "simplex"); the response's "region" is the box that was meshed. "coatings" and "relief" mesh each
+to "simplex" (or "mdc-repair", "mdc", "marching-cubes"); "simplifyTolerance" (optional float in mm, 0 disables
+decimation) configures simplex post-decimation; the response's "region" is the box that was meshed. "coatings" and "relief" mesh each
 surface moved by its materials' coatings and relief, as compile's --coatings and --relief; a region worked out for the
 part is then grown 3 mm, and the normals are the facets' average.
 shader's "code" has no entry point: a host adds its own, binds a buffer of "blockBytes" to "uniformBlock" and
@@ -250,6 +251,7 @@ type request struct {
 	Time              float64               `json:"time"`
 	Subdivision       int                   `json:"subdivision"`
 	Algorithm         string                `json:"algorithm"`
+	SimplifyTolerance *float64              `json:"simplifyTolerance"`
 	Coatings          bool                  `json:"coatings"`
 	Relief            bool                  `json:"relief"`
 	Condition         string                `json:"condition"`
@@ -849,11 +851,18 @@ func meshFile(ctx context.Context, e *eval.Evaluator, code string, req *request)
 		return nil, malformedf("subdivision %d: zero for the default, or more", req.Subdivision)
 	}
 	switch req.Algorithm {
-	case "", "mdc-repair", "mdc", "marching-cubes", "simplex":
+	case "", "simplex", "mdc-repair", "mdc", "marching-cubes":
 	default:
-		return nil, malformedf("algorithm %q: mdc-repair, mdc, marching-cubes or simplex", req.Algorithm)
+		return nil, malformedf("algorithm %q: simplex, mdc-repair, mdc or marching-cubes", req.Algorithm)
 	}
-	opt := eval.MeshOptions{Subdivision: req.Subdivision, Algorithm: req.Algorithm, Time: req.Time,
+	if req.SimplifyTolerance != nil {
+		tol := *req.SimplifyTolerance
+		if math.IsNaN(tol) || math.IsInf(tol, 0) || tol < 0 {
+			return nil, malformedf("simplifyTolerance %g: expected finite value >= 0 (0 disables decimation)", tol)
+		}
+	}
+	opt := eval.MeshOptions{Subdivision: req.Subdivision, Algorithm: req.Algorithm,
+		SimplifyTolerance: req.SimplifyTolerance, Time: req.Time,
 		Coatings: req.Coatings, Relief: req.Relief}
 	if req.Region != nil {
 		box, err := checkRegion(*req.Region)

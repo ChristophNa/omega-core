@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -54,23 +55,25 @@ type Config struct {
 	// Views, Width, Height, Extent, Light and Device are the png target's: the cameras, one panel's size in pixels,
 	// the scene's half-size (0 frames the geometry), the light studio ground and what finds the hits, "trace" or
 	// "fidget" (eval.LitOptions.Device).
-	Views      string
-	Width      int
-	Height     int
-	Extent     float64
-	Light      bool
-	Device     string
-	Algo       string
-	Coatings   bool // the mesh targets': each surface moved by its materials' coatings
-	Relief     bool // and by their relief
-	Time       float64
-	OptLevel   int
-	Standalone bool
-	Verbose    bool
-	Help       bool
-	Version    bool
-	Sources    []string
-	IsStdin    bool
+	Views          string
+	Width          int
+	Height         int
+	Extent         float64
+	Light          bool
+	Device         string
+	Algo           string
+	SimplifyTol    float64
+	HasSimplifyTol bool
+	Coatings       bool // the mesh targets': each surface moved by its materials' coatings
+	Relief         bool // and by their relief
+	Time           float64
+	OptLevel       int
+	Standalone     bool
+	Verbose        bool
+	Help           bool
+	Version        bool
+	Sources        []string
+	IsStdin        bool
 }
 
 // defaultExt returns the file extension corresponding to the configured target.
@@ -148,6 +151,7 @@ func ParseFlags(args []string) (*Config, error) {
 		subdivision int
 		bboxStr     string
 		algo        string
+		simplifyTol float64
 		coatings    bool
 		relief      bool
 		timeSec     float64
@@ -183,7 +187,8 @@ func ParseFlags(args []string) (*Config, error) {
 	// Meshing flags
 	fs.IntVar(&subdivision, "subdivision", 9, "Octree subdivision depth for mesh polygonization")
 	fs.StringVar(&bboxStr, "bbox", "", "Bounding box as minX,minY,minZ,maxX,maxY,maxZ, or auto: the box the field fills (default: the @scene box, or auto without one)")
-	fs.StringVar(&algo, "algo", "mdc-repair", "Meshing algorithm (mdc-repair, mdc, marching-cubes, or simplex)")
+	fs.StringVar(&algo, "algo", "simplex", "Meshing algorithm (simplex, mdc-repair, mdc, or marching-cubes)")
+	fs.Float64Var(&simplifyTol, "simplify-tol", -1, "Post-meshing QEM decimation tolerance in mm for simplex (default: auto cell-scaled; 0 disables decimation)")
 	fs.BoolVar(&coatings, "coatings", false, "Mesh each surface moved out by its materials' coatings")
 	fs.BoolVar(&relief, "relief", false, "Mesh each surface moved by its materials' relief")
 	fs.Float64Var(&timeSec, "time", 0.0, "Animation time in seconds")
@@ -230,9 +235,19 @@ func ParseFlags(args []string) (*Config, error) {
 
 	algo = strings.ToLower(strings.TrimSpace(algo))
 	switch algo {
-	case "mdc-repair", "mdc", "marching-cubes", "simplex":
+	case "simplex", "mdc-repair", "mdc", "marching-cubes":
 	default:
-		return nil, fmt.Errorf("unsupported --algo %q; must be one of mdc-repair, mdc, marching-cubes, simplex", algo)
+		return nil, fmt.Errorf("unsupported --algo %q; must be one of simplex, mdc-repair, mdc, marching-cubes", algo)
+	}
+
+	hasSimplifyTol := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "simplify-tol" {
+			hasSimplifyTol = true
+		}
+	})
+	if hasSimplifyTol && (math.IsNaN(simplifyTol) || math.IsInf(simplifyTol, 0) || simplifyTol < 0) {
+		return nil, fmt.Errorf("invalid --simplify-tol %g; expected finite value >= 0 (0 disables decimation)", simplifyTol)
 	}
 
 	var (
@@ -264,31 +279,33 @@ func ParseFlags(args []string) (*Config, error) {
 	isStdin := len(sources) == 0
 
 	return &Config{
-		Target:      target,
-		OutputPath:  outputStr,
-		MetaPath:    metaStr,
-		NoMeta:      noMeta,
-		SourcePaths: sourcePaths,
-		Subdivision: subdivision,
-		Bbox:        bbox,
-		HasBbox:     hasBbox,
-		AutoBbox:    autoBbox,
-		Views:       views,
-		Width:       width,
-		Height:      height,
-		Extent:      extent,
-		Light:       light,
-		Device:      device,
-		Algo:        algo,
-		Coatings:    coatings,
-		Relief:      relief,
-		Time:        timeSec,
-		OptLevel:    optLevel,
-		Standalone:  standalone,
-		Verbose:     verbose,
-		Help:        help,
-		Version:     showVersion,
-		Sources:     sources,
-		IsStdin:     isStdin,
+		Target:         target,
+		OutputPath:     outputStr,
+		MetaPath:       metaStr,
+		NoMeta:         noMeta,
+		SourcePaths:    sourcePaths,
+		Subdivision:    subdivision,
+		Bbox:           bbox,
+		HasBbox:        hasBbox,
+		AutoBbox:       autoBbox,
+		Views:          views,
+		Width:          width,
+		Height:         height,
+		Extent:         extent,
+		Light:          light,
+		Device:         device,
+		Algo:           algo,
+		SimplifyTol:    simplifyTol,
+		HasSimplifyTol: hasSimplifyTol,
+		Coatings:       coatings,
+		Relief:         relief,
+		Time:           timeSec,
+		OptLevel:       optLevel,
+		Standalone:     standalone,
+		Verbose:        verbose,
+		Help:           help,
+		Version:        showVersion,
+		Sources:        sources,
+		IsStdin:        isStdin,
 	}, nil
 }

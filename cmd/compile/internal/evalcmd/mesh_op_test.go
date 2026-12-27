@@ -133,4 +133,18 @@ func TestMesh_WritesAGLBAndReportsItsBodies_Simplex(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, len(data) > 20, "a file was written")
 	assert.Equal(t, "glTF", string(data[0:4]))
+
+	// Disabling decimation via simplifyTolerance: 0 returns raw simplex output
+	// with significantly more triangles than default auto decimation.
+	outRaw := filepath.Join(t.TempDir(), "parts", "ball_raw.glb")
+	rRaw, code := ask(t, document(t, ball), map[string]any{"op": "mesh", "out": outRaw, "defs": "r = 5.0;", "subdivision": 5, "algorithm": "simplex", "simplifyTolerance": 0.0})
+	require.Equal(t, 0, code, rRaw)
+	rawBody := rRaw["bodies"].([]any)[0].(map[string]any)
+	assert.True(t, number(t, rawBody["triangles"]) > number(t, body["triangles"]),
+		"raw simplex (%v tris) should have more triangles than decimated (%v tris)", rawBody["triangles"], body["triangles"])
+
+	// Negative simplifyTolerance is malformed.
+	rBad, code := ask(t, document(t, ball), map[string]any{"op": "mesh", "out": outRaw, "subdivision": 4, "simplifyTolerance": -0.1})
+	assert.Equal(t, 2, code, rBad)
+	assert.Equal(t, false, rBad["ok"])
 }

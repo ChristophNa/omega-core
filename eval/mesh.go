@@ -16,7 +16,7 @@ import (
 // The mesher settings Mesh takes when the caller names none: gsl compile's.
 const (
 	defaultMeshSubdivision = 9
-	defaultMeshAlgorithm   = "mdc-repair"
+	defaultMeshAlgorithm   = "simplex"
 )
 
 // MeshOptions is how Mesh meshes. The zero value is gsl compile's defaults over the box the field fills.
@@ -27,8 +27,12 @@ type MeshOptions struct {
 	// bounded (ReturnBox), else the box the field fills, found by sampling as gsl compile
 	// --bbox auto finds it, with defs applied.
 	Region *[6]float64
-	// Algorithm is "mdc-repair", "mdc", "marching-cubes", or "simplex"; "" takes "mdc-repair".
+	// Algorithm is "simplex", "mdc-repair", "mdc", or "marching-cubes"; "" takes "simplex".
 	Algorithm string
+	// SimplifyTolerance configures post-meshing QEM decimation for "simplex" in mm:
+	// nil takes the automatic cell-scaled default, 0 disables decimation (raw simplex output),
+	// and positive values set an explicit maximum RMS plane error.
+	SimplifyTolerance *float64
 	// Time is the animation time, in seconds, the field is meshed at.
 	Time float64
 	// Coatings and Relief mesh each surface moved by its materials' coatings (builds) and by their relief
@@ -83,6 +87,13 @@ func (e *Evaluator) Mesh(ctx context.Context, manifest map[string]string, code, 
 		algorithm = defaultMeshAlgorithm
 	}
 
+	if opt.SimplifyTolerance != nil {
+		tol := *opt.SimplifyTolerance
+		if math.IsNaN(tol) || math.IsInf(tol, 0) || tol < 0 {
+			return nil, fmt.Errorf("mesh simplify tolerance %g: expected finite value >= 0 (0 disables decimation)", tol)
+		}
+	}
+
 	var region [6]float64
 	padCells := 0
 	if opt.Region != nil {
@@ -118,9 +129,14 @@ func (e *Evaluator) Mesh(ctx context.Context, manifest map[string]string, code, 
 		box = mesh.GrowBox(box, mesh.DisplacementMargin)
 	}
 
-	bodies, err := e.meshBodies(ctx, manifest, code, defs, exprs,
+	meshOpts := []mesh.Option{
 		mesh.WithSubdivision(subdivision), mesh.WithAlgorithm(algorithm), mesh.WithTime(opt.Time), mesh.WithBbox(box),
-		mesh.WithBboxPadCells(padCells), mesh.WithDisplacement(coatings, relief))
+		mesh.WithBboxPadCells(padCells), mesh.WithDisplacement(coatings, relief),
+	}
+	if opt.SimplifyTolerance != nil {
+		meshOpts = append(meshOpts, mesh.WithSimplifyTolerance(*opt.SimplifyTolerance))
+	}
+	bodies, err := e.meshBodies(ctx, manifest, code, defs, exprs, meshOpts...)
 	if err != nil {
 		return nil, err
 	}

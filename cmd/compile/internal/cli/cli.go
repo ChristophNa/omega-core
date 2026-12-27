@@ -61,7 +61,10 @@ func PrintUsage(w io.Writer) {
 	fmt.Fprintf(w, "        declared or inferred, when it is bounded; else the @scene box, an edge of\n")
 	fmt.Fprintf(w, "        its size centred on the origin, as the viewer frames it; else auto)\n")
 	fmt.Fprintf(w, "      --algo string\n")
-	fmt.Fprintf(w, "        Meshing algorithm (mdc-repair, mdc, marching-cubes, or simplex) (default \"mdc-repair\")\n")
+	fmt.Fprintf(w, "        Meshing algorithm (simplex, mdc-repair, mdc, or marching-cubes) (default \"simplex\")\n")
+	fmt.Fprintf(w, "      --simplify-tol float\n")
+	fmt.Fprintf(w, "        Post-meshing QEM decimation tolerance in mm for simplex (default: auto cell-scaled;\n")
+	fmt.Fprintf(w, "        0 disables decimation and outputs the raw simplex mesh)\n")
 	fmt.Fprintf(w, "      --coatings\n")
 	fmt.Fprintf(w, "        Mesh each surface moved out by its materials' coatings, the film each coat stands proud by\n")
 	fmt.Fprintf(w, "        (its build, material.withBuild), as the CPU renderer draws it\n")
@@ -228,6 +231,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			mesh.WithAlgorithm(cfg.Algo),
 			mesh.WithTime(cfg.Time),
 			mesh.WithDisplacement(cfg.Coatings, cfg.Relief),
+		}
+		if cfg.HasSimplifyTol {
+			meshOpts = append(meshOpts, mesh.WithSimplifyTolerance(cfg.SimplifyTol))
 		}
 		declared, hasDeclared := [6]float32{}, false
 		if !cfg.HasBbox && !cfg.AutoBbox && len(sourceTexts) == 1 {

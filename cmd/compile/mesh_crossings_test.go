@@ -397,3 +397,26 @@ func TestRun_STL_BenchmarkAndTortureShapesDoNotCrossItself(t *testing.T) {
 		})
 	}
 }
+
+// Issue #4: default --algo (omitted) uses decimated simplex, and --simplify-tol 0
+// disables decimation to return raw simplex output; both remain watertight,
+// non-collapsed, and strictly crossing-free.
+func TestRun_STL_SimplexDefaultAndRawOption(t *testing.T) {
+	defaultOut := filepath.Join(t.TempDir(), "default.stl")
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, cli.Run([]string{
+		"-t", "stl", "--subdivision", "6", "--bbox=-8,-8,-8,8,8,8",
+		"--no-meta", "-o", defaultOut, filepath.Join("testdata", "mesh", "cylinder_rim_touch.gsl"),
+	}, nil, &stdout, &stderr), stderr.String())
+	defaultData, err := os.ReadFile(defaultOut)
+	require.NoError(t, err)
+	defaultTris := stlTriangles(t, defaultData)
+	assertCleanSimplexSTL(t, "cylinder_default", defaultTris, math.Pi*25.0*6.0, 0.01)
+
+	rawTris := meshedSimplexFile(t, "cylinder_rim_touch.gsl",
+		"--subdivision", "6", "--bbox=-8,-8,-8,8,8,8", "--simplify-tol", "0")
+	assertCleanSimplexSTL(t, "cylinder_raw", rawTris, math.Pi*25.0*6.0, 0.01)
+
+	assert.True(t, len(defaultTris)*10 < len(rawTris),
+		"expected >10x triangle reduction from decimation: raw=%d decimated=%d", len(rawTris), len(defaultTris))
+}
