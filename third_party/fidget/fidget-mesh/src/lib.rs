@@ -53,6 +53,7 @@ mod frame;
 mod octree;
 mod output;
 mod qef;
+pub mod simplex;
 
 use fidget_core::render::{CancelToken, ThreadPool};
 
