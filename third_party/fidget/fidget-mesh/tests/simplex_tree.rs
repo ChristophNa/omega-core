@@ -146,16 +146,23 @@ fn assert_grid_invariants(name: &str, grid: &SimplexGrid) {
 
     // 1. Every scaffold vertex lies strictly inside its subspace's [mu, 1-mu]^d
     //    canonical box on free axes, and exact on fixed axes, with finite coords.
+    let m64 = grid.world_to_model().cast::<f64>();
+    let model_to_canon = m64
+        .try_inverse()
+        .expect("world_to_model must be invertible");
     for (vid, v) in grid.vertices().iter().enumerate() {
         assert!(
             v.pos.iter().all(|c| c.is_finite()),
             "{name}: vertex {vid} has non-finite model pos {:?}",
             v.pos
         );
+        let cp = model_to_canon
+            .transform_point(&nalgebra::Point3::new(v.pos[0], v.pos[1], v.pos[2]));
+        let canonical_pos = [cp.x, cp.y, cp.z];
         assert!(
-            v.canonical_pos.iter().all(|c| c.is_finite()),
+            canonical_pos.iter().all(|c| c.is_finite()),
             "{name}: vertex {vid} has non-finite canonical pos {:?}",
-            v.canonical_pos
+            canonical_pos
         );
         assert_eq!(
             grid.vertex_id(v.key),
@@ -174,20 +181,20 @@ fn assert_grid_invariants(name: &str, grid: &SimplexGrid) {
                 let s_lo = lo + mu * h_canon;
                 let s_hi = hi - mu * h_canon;
                 assert!(
-                    v.canonical_pos[a] >= s_lo - eps
-                        && v.canonical_pos[a] <= s_hi + eps,
+                    canonical_pos[a] >= s_lo - eps
+                        && canonical_pos[a] <= s_hi + eps,
                     "{name}: vertex {vid} ({:?}) axis {a} canonical coord {} outside [{s_lo}, {s_hi}]",
                     v.key,
-                    v.canonical_pos[a],
+                    canonical_pos[a],
                 );
             } else {
                 let grid_i = coords[a] / 2;
                 let exact = -1.0 + f64::from(grid_i) * h_canon;
                 assert!(
-                    (v.canonical_pos[a] - exact).abs() <= 1e-14,
+                    (canonical_pos[a] - exact).abs() <= 1e-11,
                     "{name}: vertex {vid} ({:?}) fixed axis {a} coord {} != {exact}",
                     v.key,
-                    v.canonical_pos[a],
+                    canonical_pos[a],
                 );
             }
         }
@@ -195,7 +202,6 @@ fn assert_grid_invariants(name: &str, grid: &SimplexGrid) {
 
     // 2. Compute physical cell edge lengths and physical cell volume from
     //    world_to_model so tet quality bounds apply to anisotropic boxes too.
-    let m64 = grid.world_to_model().cast::<f64>();
     let a_mat = nalgebra::Matrix3::new(
         m64[(0, 0)],
         m64[(0, 1)],
@@ -653,6 +659,85 @@ fn qef_handles_zero_nonfinite_and_large_coordinates() {
     );
 }
 
+#[test]
+fn qef_scale_invariance_large_and_small_cells() {
+    let mu = 0.10;
+
+    // 1. Large cell [0, 1000]^3 with flat plane at x = 980 (inside the +X outer
+    //    mu-strip [900, 1000]): must pick the closest shrunk face x = 900 (w = -80),
+    //    NOT the opposite shrunk face x = 100 (w = -880) due to cancellation noise.
+    let large_lo = [0.0, 0.0, 0.0];
+    let large_hi = [1000.0, 1000.0, 1000.0];
+    let large_qef = qef_from_box_corners(large_lo, large_hi, |p| {
+        ([1.0, 0.0, 0.0], p[0] - 980.0)
+    });
+    let large_sol =
+        large_qef.solve_bounded(large_lo, large_hi, [true, true, true], mu);
+    assert!(
+        (large_sol.pos[0] - 900.0).abs() < 1e-9
+            && (large_sol.pos[1] - 500.0).abs() < 1e-9
+            && (large_sol.pos[2] - 500.0).abs() < 1e-9,
+        "large cell selected wrong face: got {:?}, want (900, 500, 500)",
+        large_sol.pos
+    );
+    assert!((large_sol.value - (-80.0)).abs() < 1e-9);
+    assert!(large_sol.error < 1e-18);
+
+    // 2. Small cell [0, 1e-5]^3 with flat plane at x = 0.98e-5: must pick x = 0.9e-5.
+    let h = 1e-5;
+    let small_lo = [0.0, 0.0, 0.0];
+    let small_hi = [h, h, h];
+    let small_plane = qef_from_box_corners(small_lo, small_hi, |p| {
+        ([1.0, 0.0, 0.0], p[0] - 0.98 * h)
+    });
+    let sp_sol =
+        small_plane.solve_bounded(small_lo, small_hi, [true, true, true], mu);
+    assert!(
+        (sp_sol.pos[0] - 0.9 * h).abs() < 1e-15
+            && (sp_sol.pos[1] - 0.5 * h).abs() < 1e-15
+            && (sp_sol.pos[2] - 0.5 * h).abs() < 1e-15,
+        "small cell plane selected wrong face: got {:?}, want ({}, {}, {})",
+        sp_sol.pos,
+        0.9 * h,
+        0.5 * h,
+        0.5 * h
+    );
+
+    // 3. Small cell [0, 1e-5]^3 with a tilted benign wall whose corner lies outside
+    //    at (0.5*h, 1.5*h): residual differences are O(h^2) ~ 1e-12, so a hardcoded
+    //    1.0 tolerance floor would treat high-error corners as ties with the true
+    //    minimum-residual shrunk corner (0.1*h, 0.9*h).
+    let mut small_benign = SimplexQef::new();
+    for p in [
+        [0.0, 0.0, 0.0],
+        [h, 0.0, 0.0],
+        [0.0, 0.0, h],
+        [h, 0.0, h],
+    ] {
+        small_benign.add_sample(p, [1.0, 0.0, 0.0], p[0] - 0.5 * h);
+    }
+    for p in [
+        [0.0, h, 0.0],
+        [h, h, 0.0],
+        [0.0, h, h],
+        [h, h, h],
+    ] {
+        small_benign.add_sample(p, [0.0, 1.0, 0.0], p[1] - 1.5 * h);
+    }
+    let sb_sol =
+        small_benign.solve_bounded(small_lo, small_hi, [true, true, true], mu);
+    assert!(
+        (sb_sol.pos[0] - 0.1 * h).abs() < 1e-15
+            && (sb_sol.pos[1] - 0.9 * h).abs() < 1e-15
+            && (sb_sol.pos[2] - 0.5 * h).abs() < 1e-15,
+        "small cell benign wall picked suboptimal corner: got {:?}, want ({}, {}, {})",
+        sb_sol.pos,
+        0.1 * h,
+        0.9 * h,
+        0.5 * h
+    );
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // Octree & 48-Tet Quality Integration Tests
 
@@ -790,13 +875,15 @@ fn simplex_tree_thin_needle_02mm() {
 
 #[test]
 fn simplex_tree_grazing_plane_1e7mm() {
-    // Box with a face sitting 1e-7 mm from the x = 0 grid plane inside [-16, 16]^3
-    // at depth 5 (cell width = 1.0 mm, grid plane at x = 0.0 exactly).
-    let graze_box = (Tree::x() - 1e-7)
+    // Test BOTH sides of the x = 0 grid plane inside [-16, 16]^3 at depth 5
+    // (cell width = 1.0 mm, grid plane at x = 0.0 between ix = 15 and ix = 16):
+    // 1. Face at x = +1e-7 (f(0) = -1e-7 < 0): ix = 15 is Filled, ix = 16 is
+    //    Ambiguous, ix = 17 is EmptyHalo.
+    let graze_pos = (Tree::x() - 1e-7)
         .max(-Tree::x() - 8.0)
         .max(Tree::y().abs() - 6.0)
         .max(Tree::z().abs() - 6.0);
-    let shape = bind_tree(graze_box);
+    let shape_pos = bind_tree(graze_pos);
 
     let settings = SimplexSettings {
         depth: 5,
@@ -806,17 +893,36 @@ fn simplex_tree_grazing_plane_1e7mm() {
         ),
         ..Default::default()
     };
-    let grid = SimplexGrid::build(&shape, &settings).expect("not cancelled");
-    assert_grid_invariants("graze_plane_1e7", &grid);
+    let grid_pos = SimplexGrid::build(&shape_pos, &settings).expect("not cancelled");
+    assert_grid_invariants("graze_plane_pos_1e7", &grid_pos);
+    assert_eq!(grid_pos.cell_kind([15, 16, 16]), Some(CellKind::Filled));
+    assert_eq!(grid_pos.cell_kind([16, 16, 16]), Some(CellKind::Ambiguous));
+    assert_eq!(grid_pos.cell_kind([17, 16, 16]), Some(CellKind::EmptyHalo));
 
-    // Verify the EMPTY halo exists right across the x = 0 grazing plane (ix = 16).
-    let halo_on_grazing_side = grid
-        .halo_cells()
-        .any(|c| c.coord[0] == 16 || c.coord[0] == 17);
-    assert!(
-        halo_on_grazing_side,
-        "expected uniform-depth EMPTY halo cells adjacent to the 1e-7 mm grazing plane"
-    );
+    // 2. Face at x = -1e-7 (f(0) = +1e-7 > 0, the Part 2 ON == IN snapping
+    //    hazard): ix = 15 is Ambiguous and ix = 16 MUST be materialized as
+    //    EmptyHalo directly across the x = 0 grazing plane.
+    let graze_neg = (Tree::x() + 1e-7)
+        .max(-Tree::x() - 8.0)
+        .max(Tree::y().abs() - 6.0)
+        .max(Tree::z().abs() - 6.0);
+    let shape_neg = bind_tree(graze_neg);
+    let grid_neg = SimplexGrid::build(&shape_neg, &settings).expect("not cancelled");
+    assert_grid_invariants("graze_plane_neg_1e7", &grid_neg);
+    for iy in 12..20u32 {
+        for iz in 12..20u32 {
+            assert_eq!(
+                grid_neg.cell_kind([15, iy, iz]),
+                Some(CellKind::Ambiguous),
+                "expected ix=15 to be Ambiguous on grazing face at ({iy},{iz})"
+            );
+            assert_eq!(
+                grid_neg.cell_kind([16, iy, iz]),
+                Some(CellKind::EmptyHalo),
+                "expected ix=16 to be EmptyHalo directly across x=0 grazing plane at ({iy},{iz})"
+            );
+        }
+    }
 }
 
 #[test]
@@ -965,7 +1071,7 @@ fn simplex_tree_deterministic_st_vs_mt() {
     for (a, b) in st.vertices().iter().zip(mt.vertices().iter()) {
         assert_eq!(a.key, b.key);
         assert_eq!(a.pos, b.pos);
-        assert_eq!(a.canonical_pos, b.canonical_pos);
+        assert_eq!(a.value, b.value);
         assert_eq!(a.inside, b.inside);
     }
 }

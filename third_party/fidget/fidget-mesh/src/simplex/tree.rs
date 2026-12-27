@@ -166,14 +166,12 @@ const fn unpack_coord(packed: u64) -> [u32; 3] {
 pub struct SimplexVertex {
     /// Unique doubled integer grid key.
     pub key: VertexKey,
-    /// Vertex position in model space (`f64`).
-    pub pos: [f64; 3],
-    /// Vertex position in canonical `[-1, 1]^3` grid space (`f64`).
-    pub canonical_pos: [f64; 3],
     /// Implicit field value evaluated at `pos`.
     pub value: f32,
     /// Whether the vertex is strictly inside (`value < 0.0`).
     pub inside: bool,
+    /// Vertex position in model space (`f64`).
+    pub pos: [f64; 3],
 }
 
 /// A materialized leaf cell (`Ambiguous` or `EmptyHalo`) in a [`SimplexGrid`].
@@ -367,8 +365,6 @@ pub struct SimplexGrid {
     margin_mu: f64,
     snap_alpha: f64,
     flip_orientation: bool,
-    /// Sorted unique vertex keys aligned 1-to-1 with `vertices`.
-    vertex_keys: Vec<u64>,
     /// Shared scaffold vertices in deterministic `(kz, ky, kx)` order.
     vertices: Vec<SimplexVertex>,
     /// Active materialized cells (`Ambiguous` and `EmptyHalo`) in deterministic
@@ -445,7 +441,6 @@ impl SimplexGrid {
                 margin_mu,
                 snap_alpha,
                 flip_orientation: frame.flip_orientation,
-                vertex_keys: vec![],
                 vertices: vec![],
                 cells: vec![],
                 neighborhood: vec![],
@@ -578,7 +573,7 @@ impl SimplexGrid {
 
         // Stage 4: Solve bounded 4D distance-field QEF in parallel for every
         // unique scaffold vertex (corners, edges, faces, cell centers).
-        let solve_vertex = |&packed_key: &u64| -> ([f64; 3], [f64; 3]) {
+        let solve_vertex = |&packed_key: &u64| -> [f64; 3] {
             let key = VertexKey::unpack(packed_key);
             let free = key.free_axes();
             let mut u_lo = [0.0f64; 3];
@@ -599,8 +594,7 @@ impl SimplexGrid {
 
             // 0D corner: fixed directly at grid corner position.
             if !free[0] && !free[1] && !free[2] {
-                let p = frame.canonical_to_model(u_lo);
-                return (p, u_lo);
+                return frame.canonical_to_model(u_lo);
             }
 
             // Accumulate the 2^d bounding corners of this edge/face/cell
@@ -655,11 +649,10 @@ impl SimplexGrid {
                     };
                 }
             }
-            let p = frame.canonical_to_model(u);
-            (p, u)
+            frame.canonical_to_model(u)
         };
 
-        let positions: Vec<([f64; 3], [f64; 3])> =
+        let model_pts: Vec<[f64; 3]> =
             if let Some(threads) = settings.threads {
                 threads.run(|| vertex_keys.par_iter().map(solve_vertex).collect())
             } else {
@@ -672,8 +665,6 @@ impl SimplexGrid {
 
         // Stage 5: Bulk FloatSliceEval for inside/outside flags on all
         // scaffold vertices so signs match Part 2's FloatSliceEval root-finding.
-        let model_pts: Vec<[f64; 3]> =
-            positions.iter().map(|&(p, _)| p).collect();
         let vert_vals = eval_float_bulk(
             &base_rh,
             vars,
@@ -684,14 +675,13 @@ impl SimplexGrid {
 
         let vertices: Vec<SimplexVertex> = vertex_keys
             .iter()
-            .zip(positions.into_iter())
+            .zip(model_pts.into_iter())
             .zip(vert_vals.into_iter())
-            .map(|((&packed_key, (pos, canonical_pos)), value)| SimplexVertex {
+            .map(|((&packed_key, pos), value)| SimplexVertex {
                 key: VertexKey::unpack(packed_key),
-                pos,
-                canonical_pos,
                 value,
                 inside: value < 0.0,
+                pos,
             })
             .collect();
 
@@ -733,7 +723,6 @@ impl SimplexGrid {
             margin_mu,
             snap_alpha,
             flip_orientation: frame.flip_orientation,
-            vertex_keys,
             vertices,
             cells,
             neighborhood,
@@ -819,7 +808,10 @@ impl SimplexGrid {
 
     /// Looks up the shared vertex ID for a doubled grid [`VertexKey`].
     pub fn vertex_id(&self, key: VertexKey) -> Option<usize> {
-        self.vertex_keys.binary_search(&key.pack()).ok()
+        let target = key.pack();
+        self.vertices
+            .binary_search_by_key(&target, |v| v.key.pack())
+            .ok()
     }
 
     /// Iterates over the 48 positively-oriented tetrahedra `[v0, v1, v2, v3]`
@@ -1171,7 +1163,9 @@ fn eval_corners_grad<F: Function + RenderHints + Clone>(
                     dir_raw[1] / dir_len,
                     dir_raw[2] / dir_len,
                 ];
-                let base_nudge = (frame.min_cell_extent * 1e-3).max(1e-6);
+                let base_nudge = frame.min_cell_extent * 1e-3;
+                let max_nudge = frame.min_cell_extent * 0.1;
+                let f32_eps_factor = f64::from(f32::EPSILON) * 64.0;
 
                 let mut n_xs = Vec::new();
                 let mut n_ys = Vec::new();
@@ -1196,9 +1190,8 @@ fn eval_corners_grad<F: Function + RenderHints + Clone>(
                         let coord_scale =
                             p[0].abs().max(p[1].abs()).max(p[2].abs());
                         let step = base_nudge
-                            .max(coord_scale * 1e-5)
-                            .min(frame.min_cell_extent * 0.1)
-                            .max(1e-6);
+                            .max(coord_scale * f32_eps_factor)
+                            .min(max_nudge);
                         let q = [
                             p[0] + dir[0] * (sign * step),
                             p[1] + dir[1] * (sign * step),

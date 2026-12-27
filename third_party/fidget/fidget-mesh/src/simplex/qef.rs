@@ -1,9 +1,10 @@
 //! 4D distance-field bounded Quadratic Error Function (QEF) solver in `f64`.
 //!
-//! Accumulates corner linearizations `g_i · (x - p_i) + v_i ≈ w` and solves
-//! over the free spatial coordinates plus estimated distance `w` inside the
-//! strictly interior box `[lo + mu * delta, hi - mu * delta]` (Invariant 1 of
-//! the Quality-Guarded Simplex Mesher).
+//! Accumulates corner linearizations `g_i · (x - p_i) + v_i ≈ w` using
+//! incremental Givens QR factorization and solves over the free spatial
+//! coordinates plus estimated distance `w` inside the strictly interior box
+//! `[lo + mu * delta, hi - mu * delta]` (Invariant 1 of the Quality-Guarded
+//! Simplex Mesher).
 
 /// Relative eigenvalue cutoff for rank-deficient pseudoinverse projection.
 const EIGENVALUE_CUTOFF_RELATIVE: f64 = 1e-12;
@@ -13,8 +14,8 @@ const EIGENVALUE_CUTOFF_RELATIVE: f64 = 1e-12;
 /// zero-isosurface planes, edges, and corners without increasing residual).
 const NULLSPACE_W_TOL: f64 = 1e-6;
 
-/// Residual tie tolerance when comparing candidate solutions on shrunk faces,
-/// edges, and corners.
+/// Relative residual tie tolerance when comparing candidate solutions on shrunk
+/// faces, edges, and corners.
 const RESIDUAL_TIE_TOL: f64 = 1e-12;
 
 /// Solution produced by [`SimplexQef::solve_bounded`].
@@ -31,27 +32,42 @@ pub struct QefSolution {
 /// 4D distance-field Quadratic Error Function accumulator and bounded solver.
 ///
 /// Each sample `(pos, grad, value)` contributes the normalized 4D hyperplane
-/// constraint `(g · (x - p) + v - w) / sqrt(||g||^2 + 1) = 0`. Coordinates are
-/// shifted relative to the first valid sample to preserve full `f64` precision
-/// even far from the world origin.
+/// constraint `(g · (x - p) + v - w) / sqrt(||g||^2 + 1) = 0`. Samples are
+/// accumulated via incremental Givens QR (`R q ≈ Q^T b`, orthogonal residual
+/// `r_sq`) in coordinates shifted relative to the first valid sample, avoiding
+/// normal-equation cancellation across arbitrary cell scales.
 #[derive(Copy, Clone, Debug)]
 pub struct SimplexQef {
     /// Origin shift for numerical stability (initialized on first valid sample).
     origin: [f64; 3],
     /// Whether `origin` has been initialized.
     has_origin: bool,
-    /// Symmetric 4x4 normal matrix `A^T A` over `[dx, dy, dz, w]`.
-    ata: [[f64; 4]; 4],
-    /// Right-hand side `A^T b` over `[dx, dy, dz, w]`.
-    atb: [f64; 4],
-    /// Scalar `b^T b` term for residual evaluation.
-    btb: f64,
+    /// Upper-triangular 4x4 QR factor `R` over `[dx, dy, dz, w]`.
+    r: [[f64; 4]; 4],
+    /// Transformed right-hand side `Q^T b` over `[dx, dy, dz, w]`.
+    qt_b: [f64; 4],
+    /// Squared orthogonal residual component `||(I - Q Q^T) b||^2`.
+    r_sq: f64,
     /// Sum of finite sample values (used for fallback / nullspace target).
     sum_val: f64,
     /// Count of finite sample values accumulated (including zero-gradient samples).
     val_count: u32,
     /// Count of valid non-zero gradient hyperplane rows accumulated.
     grad_count: u32,
+}
+
+/// Precomputed normal equations and scale factors for a single `solve_bounded`
+/// invocation (derived once from `R` and `Q^T b`).
+struct SolveContext {
+    ata: [[f64; 4]; 4],
+    atb: [f64; 4],
+    sh_lo: [f64; 3],
+    sh_hi: [f64; 3],
+    sh_center: [f64; 3],
+    cell_delta: [f64; 3],
+    cell_diag: f64,
+    err_scale: f64,
+    avg_val: f64,
 }
 
 impl Default for SimplexQef {
@@ -66,9 +82,9 @@ impl SimplexQef {
         Self {
             origin: [0.0; 3],
             has_origin: false,
-            ata: [[0.0; 4]; 4],
-            atb: [0.0; 4],
-            btb: 0.0,
+            r: [[0.0; 4]; 4],
+            qt_b: [0.0; 4],
+            r_sq: 0.0,
             sum_val: 0.0,
             val_count: 0,
             grad_count: 0,
@@ -84,8 +100,8 @@ impl SimplexQef {
     ///
     /// Samples with any non-finite coordinate, gradient component, or value
     /// are ignored. Samples with zero (or near-zero) gradient are skipped from
-    /// the hyperplane normal matrix while still contributing to the average
-    /// field value fallback.
+    /// the hyperplane QR factor while still contributing to the average field
+    /// value fallback.
     pub fn add_sample(&mut self, pos: [f64; 3], grad: [f64; 3], value: f64) {
         if !pos.iter().all(|v| v.is_finite())
             || !grad.iter().all(|v| v.is_finite())
@@ -128,14 +144,33 @@ impl SimplexQef {
             (grad[0] * dp[0] + grad[1] * dp[1] + grad[2] * dp[2] - value)
                 * inv_scale;
 
-        for i in 0..4 {
-            for j in 0..4 {
-                self.ata[i][j] += row[i] * row[j];
-            }
-            self.atb[i] += row[i] * rhs;
-        }
-        self.btb += rhs * rhs;
+        self.givens_insert(row, rhs);
         self.grad_count += 1;
+    }
+
+    /// Incorporates a single equation `row · q ≈ rhs` into `(R, Q^T b, r_sq)`
+    /// via orthogonal Givens rotations.
+    fn givens_insert(&mut self, mut row: [f64; 4], mut rhs: f64) {
+        for col in 0..4 {
+            let x = row[col];
+            if x == 0.0 {
+                continue;
+            }
+            let d = self.r[col][col];
+            let (c, s, norm) = givens_cs(d, x);
+            self.r[col][col] = norm;
+            row[col] = 0.0;
+            for j in (col + 1)..4 {
+                let r_cj = self.r[col][j];
+                let row_j = row[j];
+                self.r[col][j] = c * r_cj + s * row_j;
+                row[j] = -s * r_cj + c * row_j;
+            }
+            let q_c = self.qt_b[col];
+            self.qt_b[col] = c * q_c + s * rhs;
+            rhs = -s * q_c + c * rhs;
+        }
+        self.r_sq += rhs * rhs;
     }
 
     /// Solves the QEF bounded strictly inside the shrunk subspace box
@@ -163,12 +198,14 @@ impl SimplexQef {
         let mut s_lo = [0.0; 3];
         let mut s_hi = [0.0; 3];
         let mut center = [0.0; 3];
+        let mut cell_delta = [0.0; 3];
         for a in 0..3 {
             let a_lo = lo[a].min(hi[a]);
             let a_hi = lo[a].max(hi[a]);
+            let delta = a_hi - a_lo;
+            cell_delta[a] = delta;
             center[a] = 0.5 * (a_lo + a_hi);
             if free_axes[a] {
-                let delta = a_hi - a_lo;
                 s_lo[a] = a_lo + mu * delta;
                 s_hi[a] = a_hi - mu * delta;
                 if s_lo[a] > s_hi[a] {
@@ -197,32 +234,58 @@ impl SimplexQef {
             };
         }
 
-        // Convert box and center into origin-shifted coordinates.
-        let sh_lo = [
-            s_lo[0] - self.origin[0],
-            s_lo[1] - self.origin[1],
-            s_lo[2] - self.origin[2],
-        ];
-        let sh_hi = [
-            s_hi[0] - self.origin[0],
-            s_hi[1] - self.origin[1],
-            s_hi[2] - self.origin[2],
-        ];
-        let sh_center = [
-            center[0] - self.origin[0],
-            center[1] - self.origin[1],
-            center[2] - self.origin[2],
-        ];
+        // Form normal equations A^T A = R^T R and A^T b = R^T (Q^T b) once from
+        // the upper-triangular QR factor. Residual evaluation uses R directly
+        // to remain cancellation-free.
+        let mut ata = [[0.0f64; 4]; 4];
+        let mut atb = [0.0f64; 4];
+        for k in 0..4 {
+            for i in k..4 {
+                atb[i] += self.r[k][i] * self.qt_b[k];
+                for j in k..4 {
+                    ata[i][j] += self.r[k][i] * self.r[k][j];
+                }
+            }
+        }
 
-        let mut fixed_val = sh_center;
-        let sol = self.solve_recursive(
-            &sh_lo,
-            &sh_hi,
-            &sh_center,
+        let cell_diag_sq = cell_delta[0] * cell_delta[0]
+            + cell_delta[1] * cell_delta[1]
+            + cell_delta[2] * cell_delta[2];
+        let cell_diag = cell_diag_sq.sqrt();
+        let btb_energy = self.r_sq
+            + self.qt_b[0] * self.qt_b[0]
+            + self.qt_b[1] * self.qt_b[1]
+            + self.qt_b[2] * self.qt_b[2]
+            + self.qt_b[3] * self.qt_b[3];
+        let err_scale = btb_energy.max(cell_diag_sq);
+
+        // Convert box and center into origin-shifted coordinates.
+        let ctx = SolveContext {
+            ata,
+            atb,
+            sh_lo: [
+                s_lo[0] - self.origin[0],
+                s_lo[1] - self.origin[1],
+                s_lo[2] - self.origin[2],
+            ],
+            sh_hi: [
+                s_hi[0] - self.origin[0],
+                s_hi[1] - self.origin[1],
+                s_hi[2] - self.origin[2],
+            ],
+            sh_center: [
+                center[0] - self.origin[0],
+                center[1] - self.origin[1],
+                center[2] - self.origin[2],
+            ],
+            cell_delta,
+            cell_diag,
+            err_scale,
             avg_val,
-            free_axes,
-            &mut fixed_val,
-        );
+        };
+
+        let mut fixed_val = ctx.sh_center;
+        let sol = self.solve_recursive(&ctx, free_axes, &mut fixed_val);
 
         let mut out_pos = [
             sol.pos[0] + self.origin[0],
@@ -260,24 +323,21 @@ impl SimplexQef {
     /// Recursive bounded solver over a subset of free axes in shifted coords.
     fn solve_recursive(
         &self,
-        sh_lo: &[f64; 3],
-        sh_hi: &[f64; 3],
-        sh_center: &[f64; 3],
-        avg_val: f64,
+        ctx: &SolveContext,
         free_axes: [bool; 3],
         fixed_val: &mut [f64; 3],
     ) -> QefSolution {
-        let sol = self.solve_subspace(sh_center, avg_val, free_axes, fixed_val);
+        let sol = self.solve_subspace(ctx, free_axes, fixed_val);
 
-        // Check whether every free coordinate lies within the shrunk box
-        // (with a tiny relative tolerance so exact boundary optima pass).
+        // Check whether every free coordinate lies within the shrunk box, using
+        // a tolerance scaled strictly by cell extent (no hardcoded 1.0 floor).
         let mut in_bounds = true;
         for a in 0..3 {
             if free_axes[a] {
-                let tol = 1e-12 * (sh_hi[a] - sh_lo[a]).max(1.0);
+                let tol = 1e-12 * ctx.cell_delta[a];
                 if !sol.pos[a].is_finite()
-                    || sol.pos[a] < sh_lo[a] - tol
-                    || sol.pos[a] > sh_hi[a] + tol
+                    || sol.pos[a] < ctx.sh_lo[a] - tol
+                    || sol.pos[a] > ctx.sh_hi[a] + tol
                 {
                     in_bounds = false;
                     break;
@@ -288,7 +348,7 @@ impl SimplexQef {
             let mut clamped = sol.pos;
             for a in 0..3 {
                 if free_axes[a] {
-                    clamped[a] = clamped[a].clamp(sh_lo[a], sh_hi[a]);
+                    clamped[a] = clamped[a].clamp(ctx.sh_lo[a], ctx.sh_hi[a]);
                 } else {
                     clamped[a] = fixed_val[a];
                 }
@@ -313,12 +373,10 @@ impl SimplexQef {
             sub_free[a] = false;
             let saved = fixed_val[a];
 
-            for bound in [sh_lo[a], sh_hi[a]] {
+            for bound in [ctx.sh_lo[a], ctx.sh_hi[a]] {
                 fixed_val[a] = bound;
-                let cand = self.solve_recursive(
-                    sh_lo, sh_hi, sh_center, avg_val, sub_free, fixed_val,
-                );
-                if is_better_candidate(cand, best, sh_center) {
+                let cand = self.solve_recursive(ctx, sub_free, fixed_val);
+                if is_better_candidate(cand, best, ctx) {
                     best = Some(cand);
                 }
             }
@@ -327,17 +385,16 @@ impl SimplexQef {
         }
 
         best.unwrap_or(QefSolution {
-            pos: *sh_center,
-            value: avg_val,
-            error: self.eval_residual(*sh_center, avg_val),
+            pos: ctx.sh_center,
+            value: ctx.avg_val,
+            error: self.eval_residual(ctx.sh_center, ctx.avg_val),
         })
     }
 
     /// Unconstrained pseudoinverse solve over `free_axes` plus `w` in shifted coords.
     fn solve_subspace(
         &self,
-        sh_center: &[f64; 3],
-        avg_val: f64,
+        ctx: &SolveContext,
         free_axes: [bool; 3],
         fixed_val: &[f64; 3],
     ) -> QefSolution {
@@ -359,15 +416,15 @@ impl SimplexQef {
         let mut rhs = [0.0f64; 4];
         for r in 0..m {
             let ri = idx_map[r];
-            let mut b_r = self.atb[ri];
+            let mut b_r = ctx.atb[ri];
             for (a, &is_free) in free_axes.iter().enumerate() {
                 if !is_free {
-                    b_r -= self.ata[ri][a] * fixed_val[a];
+                    b_r -= ctx.ata[ri][a] * fixed_val[a];
                 }
             }
             rhs[r] = b_r;
             for c in 0..m {
-                mat[r][c] = self.ata[ri][idx_map[c]];
+                mat[r][c] = ctx.ata[ri][idx_map[c]];
             }
         }
 
@@ -376,7 +433,7 @@ impl SimplexQef {
             let w = if mat[0][0] > 1e-30 {
                 rhs[0] / mat[0][0]
             } else {
-                avg_val
+                ctx.avg_val
             };
             let pos = *fixed_val;
             return QefSolution {
@@ -396,12 +453,12 @@ impl SimplexQef {
         if !(max_eval > 1e-30) {
             let mut pos = *fixed_val;
             for r in 0..d {
-                pos[idx_map[r]] = sh_center[idx_map[r]];
+                pos[idx_map[r]] = ctx.sh_center[idx_map[r]];
             }
             return QefSolution {
                 pos,
-                value: avg_val,
-                error: self.eval_residual(pos, avg_val),
+                value: ctx.avg_val,
+                error: self.eval_residual(pos, ctx.avg_val),
             };
         }
 
@@ -429,13 +486,13 @@ impl SimplexQef {
         let target_w = if u_w_norm_sq > NULLSPACE_W_TOL * NULLSPACE_W_TOL {
             0.0
         } else {
-            avg_val
+            ctx.avg_val
         };
 
         // Reference target q0 = (subspace_center_free, target_w).
         let mut q0 = [0.0f64; 4];
         for r in 0..d {
-            q0[r] = sh_center[idx_map[r]];
+            q0[r] = ctx.sh_center[idx_map[r]];
         }
         q0[d] = target_w;
 
@@ -488,36 +545,47 @@ impl SimplexQef {
         }
     }
 
-    /// Evaluates the non-negative QEF residual `q^T A^T A q - 2 q^T A^T b + b^T b`
-    /// in shifted coordinates.
+    /// Evaluates the exact cancellation-free QEF residual
+    /// `||R q - Q^T b||^2 + r_sq` in shifted coordinates.
     fn eval_residual(&self, sh_pos: [f64; 3], w: f64) -> f64 {
         let q = [sh_pos[0], sh_pos[1], sh_pos[2], w];
-        let mut quad = 0.0;
-        let mut lin = 0.0;
+        let mut sum = self.r_sq;
         for i in 0..4 {
-            let mut row_dot = 0.0;
-            for j in 0..4 {
-                row_dot += self.ata[i][j] * q[j];
+            let mut diff = -self.qt_b[i];
+            for j in i..4 {
+                diff += self.r[i][j] * q[j];
             }
-            quad += q[i] * row_dot;
-            lin += q[i] * self.atb[i];
+            sum += diff * diff;
         }
-        (quad - 2.0 * lin + self.btb).max(0.0)
+        sum
     }
 }
 
-/// Compares candidate solutions on constrained sub-faces/edges/corners:
-/// prefers lowest residual, breaking near-ties by smaller `|w|` (closer to
-/// the zero-isosurface) and then smaller squared distance to `center`.
+/// Computes an overflow-safe Givens rotation `(c, s, r)` eliminating `b`
+/// against `a` (`c * a + s * b = r`, `-s * a + c * b = 0`).
+#[inline]
+fn givens_cs(a: f64, b: f64) -> (f64, f64, f64) {
+    let norm = a.hypot(b);
+    if norm == 0.0 {
+        (1.0, 0.0, 0.0)
+    } else {
+        (a / norm, b / norm, norm)
+    }
+}
+
+/// Compares candidate solutions on constrained sub-faces/edges/corners using
+/// purely scale-invariant tolerances: prefers lowest residual, breaking
+/// near-ties by smaller `|w|` (closer to the zero-isosurface) and then smaller
+/// squared distance to `center`.
 fn is_better_candidate(
     cand: QefSolution,
     best: Option<QefSolution>,
-    center: &[f64; 3],
+    ctx: &SolveContext,
 ) -> bool {
     let Some(cur) = best else {
         return true;
     };
-    let tol = RESIDUAL_TIE_TOL * (1.0 + cur.error.min(cand.error));
+    let tol = RESIDUAL_TIE_TOL * ctx.err_scale.max(cur.error.min(cand.error));
     if cand.error + tol < cur.error {
         return true;
     }
@@ -526,14 +594,14 @@ fn is_better_candidate(
     }
     let cand_w = cand.value.abs();
     let cur_w = cur.value.abs();
-    let w_tol = 1e-12 * (1.0 + cand_w.min(cur_w));
+    let w_tol = 1e-12 * cand_w.max(cur_w).max(ctx.cell_diag);
     if cand_w + w_tol < cur_w {
         return true;
     }
     if cur_w + w_tol < cand_w {
         return false;
     }
-    dist_sq(cand.pos, *center) < dist_sq(cur.pos, *center)
+    dist_sq(cand.pos, ctx.sh_center) < dist_sq(cur.pos, ctx.sh_center)
 }
 
 #[inline]
@@ -627,4 +695,3 @@ pub(crate) fn jacobi_eigen(
     }
     (evals, v)
 }
-
