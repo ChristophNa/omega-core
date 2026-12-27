@@ -9,8 +9,14 @@
 //! `[lo + mu * delta, hi - mu * delta]` (Invariant 1 of the Quality-Guarded
 //! Simplex Mesher).
 
-/// Relative eigenvalue cutoff for rank-deficient pseudoinverse projection.
+/// Relative eigenvalue cutoff for rank-deficient pseudoinverse projection in
+/// the 4D distance-field QEF solver.
 const EIGENVALUE_CUTOFF_RELATIVE: f64 = 1e-12;
+
+/// Relative eigenvalue cutoff for rank-deficient pseudoinverse projection in
+/// the 3D surface-crossing QEF solver (`w = 0` fixed). Filters `f32` gradient
+/// noise on flat planes (`~1e-14`) while preserving sharp edges down to `<0.2°`.
+const SURFACE_EIGENVALUE_CUTOFF_RELATIVE: f64 = 1e-6;
 
 /// Minimum norm of the `w`-axis projection onto the QEF nullspace required
 /// before fixing `w = 0` inside the nullspace (places vertices directly on
@@ -288,7 +294,7 @@ impl SimplexQef {
         };
 
         let mut fixed_val = ctx.sh_center;
-        let sol = self.solve_recursive(&ctx, free_axes, &mut fixed_val);
+        let sol = self.solve_recursive(&ctx, free_axes, &mut fixed_val, false);
 
         let mut out_pos = [
             sol.pos[0] + self.origin[0],
@@ -323,17 +329,148 @@ impl SimplexQef {
         }
     }
 
+    /// Solves the QEF bounded strictly inside `[lo + mu * (hi - lo), hi - mu * (hi - lo)]`
+    /// on every free axis with the distance coordinate fixed to `w = 0`.
+    ///
+    /// Used when accumulated samples are exact zero-isosurface crossings
+    /// `(p_cross, unit_n, 0.0)`: fixing `w = 0` locks flat planes, sharp edges,
+    /// concave/convex corners, and curved rims/fillets onto the zero isosurface
+    /// without pulling curved surfaces toward their center of curvature.
+    pub fn solve_bounded_surface(
+        &self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        free_axes: [bool; 3],
+        margin_mu: f64,
+    ) -> QefSolution {
+        let mu = if margin_mu.is_finite() {
+            margin_mu.clamp(0.0, 0.5)
+        } else {
+            0.10
+        };
+
+        let mut s_lo = [0.0; 3];
+        let mut s_hi = [0.0; 3];
+        let mut center = [0.0; 3];
+        let mut cell_delta = [0.0; 3];
+        for a in 0..3 {
+            let a_lo = lo[a].min(hi[a]);
+            let a_hi = lo[a].max(hi[a]);
+            let delta = a_hi - a_lo;
+            cell_delta[a] = delta;
+            center[a] = 0.5 * (a_lo + a_hi);
+            if free_axes[a] {
+                s_lo[a] = a_lo + mu * delta;
+                s_hi[a] = a_hi - mu * delta;
+                if s_lo[a] > s_hi[a] {
+                    s_lo[a] = center[a];
+                    s_hi[a] = center[a];
+                }
+            } else {
+                s_lo[a] = center[a];
+                s_hi[a] = center[a];
+            }
+        }
+
+        if self.grad_count == 0 {
+            return QefSolution {
+                pos: center,
+                value: 0.0,
+                error: 0.0,
+            };
+        }
+
+        let mut ata = [[0.0f64; 4]; 4];
+        let mut atb = [0.0f64; 4];
+        for k in 0..4 {
+            for i in k..4 {
+                atb[i] += self.r[k][i] * self.qt_b[k];
+                for j in k..4 {
+                    ata[i][j] += self.r[k][i] * self.r[k][j];
+                }
+            }
+        }
+
+        let cell_diag_sq = cell_delta[0] * cell_delta[0]
+            + cell_delta[1] * cell_delta[1]
+            + cell_delta[2] * cell_delta[2];
+        let cell_diag = cell_diag_sq.sqrt();
+        let btb_energy = self.r_sq
+            + self.qt_b[0] * self.qt_b[0]
+            + self.qt_b[1] * self.qt_b[1]
+            + self.qt_b[2] * self.qt_b[2]
+            + self.qt_b[3] * self.qt_b[3];
+        let err_scale = btb_energy.max(cell_diag_sq);
+
+        let ctx = SolveContext {
+            ata,
+            atb,
+            sh_lo: [
+                s_lo[0] - self.origin[0],
+                s_lo[1] - self.origin[1],
+                s_lo[2] - self.origin[2],
+            ],
+            sh_hi: [
+                s_hi[0] - self.origin[0],
+                s_hi[1] - self.origin[1],
+                s_hi[2] - self.origin[2],
+            ],
+            sh_center: [
+                center[0] - self.origin[0],
+                center[1] - self.origin[1],
+                center[2] - self.origin[2],
+            ],
+            cell_delta,
+            cell_diag,
+            err_scale,
+            avg_val: 0.0,
+        };
+
+        let mut fixed_val = ctx.sh_center;
+        let sol = self.solve_recursive(&ctx, free_axes, &mut fixed_val, true);
+
+        let mut out_pos = [
+            sol.pos[0] + self.origin[0],
+            sol.pos[1] + self.origin[1],
+            sol.pos[2] + self.origin[2],
+        ];
+        for a in 0..3 {
+            if free_axes[a] {
+                if !out_pos[a].is_finite() {
+                    out_pos[a] = center[a];
+                } else {
+                    out_pos[a] = out_pos[a].clamp(s_lo[a], s_hi[a]);
+                }
+            } else {
+                out_pos[a] = center[a];
+            }
+        }
+
+        QefSolution {
+            pos: out_pos,
+            value: 0.0,
+            error: if sol.error.is_finite() {
+                sol.error.max(0.0)
+            } else {
+                0.0
+            },
+        }
+    }
+
     /// Recursive bounded solver over a subset of free axes in shifted coords.
     fn solve_recursive(
         &self,
         ctx: &SolveContext,
         free_axes: [bool; 3],
         fixed_val: &mut [f64; 3],
+        fix_w_zero: bool,
     ) -> QefSolution {
-        let sol = self.solve_subspace(ctx, free_axes, fixed_val);
+        let sol = if fix_w_zero {
+            self.solve_subspace_surface(ctx, free_axes, fixed_val)
+        } else {
+            self.solve_subspace(ctx, free_axes, fixed_val)
+        };
 
-        // Check whether every free coordinate lies within the shrunk box, using
-        // a tolerance scaled strictly by cell extent (no hardcoded 1.0 floor).
         let mut in_bounds = true;
         for a in 0..3 {
             if free_axes[a] {
@@ -364,9 +501,6 @@ impl SimplexQef {
             };
         }
 
-        // Unconstrained solution is outside the shrunk box: constrain each
-        // free axis in turn to its lower and upper shrunk bounds and pick the
-        // best in-bounds candidate.
         let mut best: Option<QefSolution> = None;
         for a in 0..3 {
             if !free_axes[a] {
@@ -378,7 +512,8 @@ impl SimplexQef {
 
             for bound in [ctx.sh_lo[a], ctx.sh_hi[a]] {
                 fixed_val[a] = bound;
-                let cand = self.solve_recursive(ctx, sub_free, fixed_val);
+                let cand =
+                    self.solve_recursive(ctx, sub_free, fixed_val, fix_w_zero);
                 if is_better_candidate(cand, best, ctx) {
                     best = Some(cand);
                 }
@@ -387,11 +522,110 @@ impl SimplexQef {
             fixed_val[a] = saved;
         }
 
+        let fallback_w = if fix_w_zero { 0.0 } else { ctx.avg_val };
         best.unwrap_or(QefSolution {
             pos: ctx.sh_center,
-            value: ctx.avg_val,
-            error: self.eval_residual(ctx.sh_center, ctx.avg_val),
+            value: fallback_w,
+            error: self.eval_residual(ctx.sh_center, fallback_w),
         })
+    }
+
+    /// Unconstrained pseudoinverse solve over `free_axes` with `w = 0` fixed.
+    fn solve_subspace_surface(
+        &self,
+        ctx: &SolveContext,
+        free_axes: [bool; 3],
+        fixed_val: &[f64; 3],
+    ) -> QefSolution {
+        let mut idx_map = [0usize; 3];
+        let mut d = 0usize;
+        for (a, &is_free) in free_axes.iter().enumerate() {
+            if is_free {
+                idx_map[d] = a;
+                d += 1;
+            }
+        }
+
+        if d == 0 {
+            let pos = *fixed_val;
+            return QefSolution {
+                pos,
+                value: 0.0,
+                error: self.eval_residual(pos, 0.0),
+            };
+        }
+
+        let mut mat = [[0.0f64; 4]; 4];
+        let mut rhs = [0.0f64; 4];
+        for r in 0..d {
+            let ri = idx_map[r];
+            let mut b_r = ctx.atb[ri];
+            for (a, &is_free) in free_axes.iter().enumerate() {
+                if !is_free {
+                    b_r -= ctx.ata[ri][a] * fixed_val[a];
+                }
+            }
+            rhs[r] = b_r;
+            for c in 0..d {
+                mat[r][c] = ctx.ata[ri][idx_map[c]];
+            }
+        }
+
+        let (evals, evecs) = jacobi_eigen(d, mat);
+        let max_eval = evals[..d].iter().copied().fold(0.0f64, f64::max);
+
+        if !(max_eval > 1e-30) {
+            let mut pos = *fixed_val;
+            for r in 0..d {
+                pos[idx_map[r]] = ctx.sh_center[idx_map[r]];
+            }
+            return QefSolution {
+                pos,
+                value: 0.0,
+                error: self.eval_residual(pos, 0.0),
+            };
+        }
+
+        let cutoff = max_eval * SURFACE_EIGENVALUE_CUTOFF_RELATIVE;
+
+        let mut q0 = [0.0f64; 3];
+        for r in 0..d {
+            q0[r] = ctx.sh_center[idx_map[r]];
+        }
+
+        let mut delta_rhs = [0.0f64; 3];
+        for r in 0..d {
+            let mut mq = 0.0;
+            for c in 0..d {
+                mq += mat[r][c] * q0[c];
+            }
+            delta_rhs[r] = rhs[r] - mq;
+        }
+
+        let mut q = q0;
+        for k in 0..d {
+            if evals[k] > cutoff {
+                let mut dot = 0.0;
+                for i in 0..d {
+                    dot += evecs[i][k] * delta_rhs[i];
+                }
+                let coeff = dot / evals[k];
+                for i in 0..d {
+                    q[i] += coeff * evecs[i][k];
+                }
+            }
+        }
+
+        let mut pos = *fixed_val;
+        for r in 0..d {
+            pos[idx_map[r]] = q[r];
+        }
+        let err = self.eval_residual(pos, 0.0);
+        QefSolution {
+            pos,
+            value: 0.0,
+            error: err,
+        }
     }
 
     /// Unconstrained pseudoinverse solve over `free_axes` plus `w` in shifted coords.

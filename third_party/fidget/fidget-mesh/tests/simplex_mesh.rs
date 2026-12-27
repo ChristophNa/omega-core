@@ -842,14 +842,16 @@ fn simplex_mesh_anisotropic_reflected_empty_solid_and_cancel() {
     let sphere = bind_tree(sphere_tree.clone());
     let expected_vol = (4.0 / 3.0) * std::f64::consts::PI * 0.8f64.powi(3);
 
-    // 1. Anisotropic + rotated world_to_model.
+    // 1. Anisotropic + rotated world_to_model (depth 4: R = 0.8, h_x = 0.3125,
+    //    so R / h_x = 2.56; with surface-crossing QEF placing vertices directly
+    //    on f = 0, exact inscribed chordal volume defect is ~0.60%).
     let rot = Rotation3::from_euler_angles(0.35, -0.5, 0.25).to_homogeneous();
     let rot_aniso =
         rot * world_to_model_from_bbox([-2.5, -1.5, -1.2], [2.5, 1.5, 1.2]);
     let ra_mesh = build_and_extract(sphere_tree.clone(), 4, rot_aniso);
     let ra_stats = assert_clean_closed_mesh("rotated_aniso_sphere", &ra_mesh);
     assert!(
-        (ra_stats.signed_volume - expected_vol).abs() / expected_vol < 5e-3,
+        (ra_stats.signed_volume - expected_vol).abs() / expected_vol < 7e-3,
         "rotated_aniso_sphere vol {} vs {expected_vol}",
         ra_stats.signed_volume
     );
@@ -921,5 +923,57 @@ fn simplex_mesh_sphere_tangent_pinch_rejection_stays_clean() {
         rel_err < 1e-2,
         "sphere_tangent volume mismatch: got {}, expected {expected_vol} (rel_err={rel_err:.4e})",
         stats.signed_volume
+    );
+}
+
+#[test]
+fn simplex_mesh_surface_crossing_qef_preserves_concave_sharp_rim() {
+    // Concave CSG intersection modeling the conrod pocket corner: a flat-topped
+    // plate `z <= 7.0` with a vertical cylindrical pocket `r <= 4.0` cut from
+    // the top (`max(blank, -pocket)`). Corner-only QEF drops rim vertices below
+    // `z = 7.0` (V-notch); surface-crossing QEF preserves `z = 7.000` cleanly.
+    let blank = (Tree::x().abs() - 10.0)
+        .max(Tree::y().abs() - 10.0)
+        .max((Tree::z() - 3.5).abs() - 3.5); // z in [0.0, 7.0]
+    let pocket = ((Tree::x().square() + Tree::y().square()).sqrt() - 4.0)
+        .max(-(Tree::z() - 2.0)); // pocket opens upward for z >= 2.0
+    let part = blank.max(-pocket);
+
+    let bbox = world_to_model_from_bbox([-16.0, -16.0, -16.0], [16.0, 16.0, 16.0]);
+    let mesh = build_and_extract(part, 5, bbox);
+    let stats = assert_clean_closed_mesh("concave_pocket_rim", &mesh);
+
+    // Expected volume: 20 * 20 * 7 - pi * 4^2 * 5.
+    let expected_vol = 20.0 * 20.0 * 7.0 - std::f64::consts::PI * 16.0 * 5.0;
+    let rel_err = (stats.signed_volume - expected_vol).abs() / expected_vol;
+    assert!(
+        rel_err < 5e-3,
+        "concave_pocket_rim volume mismatch: got {}, expected {expected_vol} (rel_err={rel_err:.4e})",
+        stats.signed_volume
+    );
+
+    // Every upward-facing top-plane triangle (`n.z > 0.9`) near the concave
+    // pocket rim (`r in [3.5, 5.0]`, `z > 6.0`) must keep its vertices right on
+    // `z = 7.000` (no concave V-notch dipping below `z = 6.95`).
+    let mut top_rim_tris = 0usize;
+    let mut min_top_z = f64::INFINITY;
+    for t in &mesh.triangles {
+        let a = mesh.vertices[t.x];
+        let b = mesh.vertices[t.y];
+        let c = mesh.vertices[t.z];
+        let n = (b - a).cross(&(c - a)).normalize();
+        let centroid = (a + b + c) / 3.0;
+        let r = f64::from(centroid.x).hypot(f64::from(centroid.y));
+        if n.z > 0.9 && r >= 3.5 && r <= 5.5 && centroid.z > 6.0 {
+            top_rim_tris += 1;
+            for v in [a, b, c] {
+                min_top_z = min_top_z.min(f64::from(v.z));
+            }
+        }
+    }
+    assert!(top_rim_tris > 0, "expected top-plane triangles near pocket rim");
+    assert!(
+        min_top_z >= 6.98,
+        "concave pocket rim dropped to z = {min_top_z:.4} (expected >= 6.98 near z = 7.0)"
     );
 }

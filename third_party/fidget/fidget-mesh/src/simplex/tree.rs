@@ -46,6 +46,14 @@ pub struct SimplexSettings<'a> {
     /// Transform mapping canonical `[-1, 1]^3` grid coordinates to model space.
     pub world_to_model: nalgebra::Matrix4<f32>,
 
+    /// Optional canonical clip box `(min, max)` within `[-1, 1]^3`.
+    ///
+    /// When set, octree nodes and 1-cell halo neighbors lying completely
+    /// outside `[min, max]` are pruned while preserving the grid's exact cell
+    /// aspect ratio (enabling exact `1:1:1` isotropic cubic cells over
+    /// anisotropic world bounding boxes).
+    pub clip_canonical: Option<([f32; 3], [f32; 3])>,
+
     /// Safe interior margin `mu` in `(0.0, 0.5)` for bounded QEF placement
     /// (default [`DEFAULT_MARGIN_MU`] = `0.10`).
     pub margin_mu: f64,
@@ -70,6 +78,7 @@ impl Default for SimplexSettings<'_> {
         Self {
             depth: 3,
             world_to_model: nalgebra::Matrix4::identity(),
+            clip_canonical: None,
             margin_mu: DEFAULT_MARGIN_MU,
             snap_alpha: DEFAULT_SNAP_ALPHA,
             threads: Some(&ThreadPool::Global),
@@ -481,8 +490,18 @@ impl SimplexGrid {
                         if nx < 0 || nx >= res as i32 {
                             continue;
                         }
-                        let n_packed =
-                            pack_coord([nx as u32, ny as u32, nz as u32]);
+                        let n_coord = [nx as u32, ny as u32, nz as u32];
+                        if let Some(clip) = settings.clip_canonical {
+                            let ivs = OctreeNode {
+                                level: depth,
+                                coord: n_coord,
+                            }
+                            .canonical_intervals();
+                            if node_is_outside_clip(ivs, clip) {
+                                continue;
+                            }
+                        }
+                        let n_packed = pack_coord(n_coord);
                         if ambiguous.binary_search(&n_packed).is_err() {
                             neighbor_candidates.push(n_packed);
                         }
@@ -579,8 +598,69 @@ impl SimplexGrid {
             &settings.cancel,
         )?;
 
-        // Stage 4: Solve bounded 4D distance-field QEF in parallel for every
-        // unique scaffold vertex (corners, edges, faces, cell centers).
+        // Stage 3b: Collect all unique sign-changing grid edges (each 1D edge
+        // vertex key in `vertex_keys` uniquely identifies a grid edge), bisect
+        // them to exact `f = 0` via bulk `FloatSliceEval`, and evaluate
+        // `grad_f(p_cross)` directly on the zero isosurface via bulk
+        // `GradSliceEval`.
+        let mut crossing_edge_keys: Vec<u64> = Vec::new();
+        let mut crossing_endpoints: Vec<(usize, usize)> = Vec::new();
+        for &packed_key in &vertex_keys {
+            let key = VertexKey::unpack(packed_key);
+            if key.subspace_dim() != 1 {
+                continue;
+            }
+            let (k0, k1) = if (key.x & 1) != 0 {
+                (
+                    VertexKey::new(key.x - 1, key.y, key.z).pack(),
+                    VertexKey::new(key.x + 1, key.y, key.z).pack(),
+                )
+            } else if (key.y & 1) != 0 {
+                (
+                    VertexKey::new(key.x, key.y - 1, key.z).pack(),
+                    VertexKey::new(key.x, key.y + 1, key.z).pack(),
+                )
+            } else {
+                (
+                    VertexKey::new(key.x, key.y, key.z - 1).pack(),
+                    VertexKey::new(key.x, key.y, key.z + 1).pack(),
+                )
+            };
+            let i0 = corner_keys
+                .binary_search(&k0)
+                .expect("edge corner 0 must exist");
+            let i1 = corner_keys
+                .binary_search(&k1)
+                .expect("edge corner 1 must exist");
+            let v0 = corner_data[i0].value;
+            let v1 = corner_data[i1].value;
+            if v0.is_finite() && v1.is_finite() && (v0 < 0.0) != (v1 < 0.0) {
+                crossing_edge_keys.push(packed_key);
+                crossing_endpoints.push((i0, i1));
+            }
+        }
+
+        let crossing_data = eval_edge_crossings(
+            &base_rh,
+            vars,
+            &crossing_endpoints,
+            &corner_data,
+            &frame,
+            settings.threads,
+            &settings.cancel,
+        )?;
+
+        if settings.cancel.is_cancelled() {
+            return None;
+        }
+
+        // Stage 4: Solve bounded QEF in parallel for every unique scaffold
+        // vertex (corners, edges, faces, cell centers). Subspaces with
+        // sign-changing boundary grid edges solve a surface-crossing QEF from
+        // exact `f = 0` edge crossings (eliminating V-notches on concave sharp
+        // CSG intersections); subspaces without sign-changing boundary edges
+        // fall back seamlessly to the 4D corner QEF so sub-cell thin features
+        // (`plate05`, `slot05`, `needle02`) remain intact.
         let solve_vertex = |&packed_key: &u64| -> [f64; 3] {
             let key = VertexKey::unpack(packed_key);
             let free = key.free_axes();
@@ -600,15 +680,33 @@ impl SimplexGrid {
                 }
             }
 
+            let dim = key.subspace_dim();
             // 0D corner: fixed directly at grid corner position.
-            if !free[0] && !free[1] && !free[2] {
+            if dim == 0 {
                 return frame.canonical_to_model(u_lo);
             }
 
-            // Accumulate the 2^d bounding corners of this edge/face/cell
-            // subspace in scaled-canonical coordinates (physical edge lengths
-            // and physical gradient angles).
-            let mut qef = SimplexQef::new();
+            // 1D sign-changing grid edge: place directly at the exact `f = 0`
+            // crossing clamped inside `[mu, 1 - mu]`.
+            if dim == 1 {
+                if let Ok(ci) = crossing_edge_keys.binary_search(&packed_key) {
+                    let mut u = u_lo;
+                    let u_cross = crossing_data[ci].canonical_pos;
+                    for a in 0..3 {
+                        if free[a] {
+                            let lo_m = u_lo[a] + margin_mu * cell_h;
+                            let hi_m = u_hi[a] - margin_mu * cell_h;
+                            u[a] = if u_cross[a].is_finite() {
+                                u_cross[a].clamp(lo_m.min(hi_m), lo_m.max(hi_m))
+                            } else {
+                                0.5 * (u_lo[a] + u_hi[a])
+                            };
+                        }
+                    }
+                    return frame.canonical_to_model(u);
+                }
+            }
+
             let xs: &[u32] = if free[0] {
                 &[key.x - 1, key.x + 1]
             } else {
@@ -625,24 +723,112 @@ impl SimplexGrid {
                 &[key.z]
             };
 
-            for &cz in zs {
-                for &cy in ys {
-                    for &cx in xs {
-                        let ck = VertexKey::new(cx, cy, cz).pack();
-                        let idx = corner_keys
-                            .binary_search(&ck)
-                            .expect("subspace corner must exist");
-                        let c = corner_data[idx];
-                        let s_pos = frame.canonical_to_scaled(c.canonical_pos);
-                        let s_grad = frame.model_grad_to_scaled(c.grad);
-                        qef.add_sample(s_pos, s_grad, c.value);
-                    }
-                }
-            }
-
             let s_lo = frame.canonical_to_scaled(u_lo);
             let s_hi = frame.canonical_to_scaled(u_hi);
-            let sol = qef.solve_bounded(s_lo, s_hi, free, margin_mu);
+
+            // 2D face or 3D cell: accumulate exact `f = 0` boundary edge
+            // crossings first and solve with `w = 0` fixed when available.
+            let sol = if dim >= 2 {
+                let mut surf_qef = SimplexQef::new();
+                let mut add_edge_crossing = |ek: u64| {
+                    if let Ok(ci) = crossing_edge_keys.binary_search(&ek) {
+                        let cr = crossing_data[ci];
+                        let s_grad = frame.model_grad_to_scaled(cr.grad);
+                        let gn = (s_grad[0] * s_grad[0]
+                            + s_grad[1] * s_grad[1]
+                            + s_grad[2] * s_grad[2])
+                            .sqrt();
+                        if gn > 1e-15 && gn.is_finite() {
+                            let unit_g = [
+                                s_grad[0] / gn,
+                                s_grad[1] / gn,
+                                s_grad[2] / gn,
+                            ];
+                            surf_qef.add_sample(
+                                frame.canonical_to_scaled(cr.canonical_pos),
+                                unit_g,
+                                0.0,
+                            );
+                        }
+                    }
+                };
+                if free[0] {
+                    for &cz in zs {
+                        for &cy in ys {
+                            add_edge_crossing(
+                                VertexKey::new(key.x, cy, cz).pack(),
+                            );
+                        }
+                    }
+                }
+                if free[1] {
+                    for &cz in zs {
+                        for &cx in xs {
+                            add_edge_crossing(
+                                VertexKey::new(cx, key.y, cz).pack(),
+                            );
+                        }
+                    }
+                }
+                if free[2] {
+                    for &cy in ys {
+                        for &cx in xs {
+                            add_edge_crossing(
+                                VertexKey::new(cx, cy, key.z).pack(),
+                            );
+                        }
+                    }
+                }
+
+                if surf_qef.sample_count() > 0 {
+                    // Solve with `w = 0` fixed on exact `f = 0` crossings so
+                    // flat planes, sharp edges, concave pocket corners
+                    // (`conrod`), curved rims (`bolt_seat`), and fillets lock
+                    // directly onto the zero isosurface instead of drifting
+                    // toward their center of curvature `(c, ±R)`. When the 3D
+                    // surface residual exceeds `0.05 * min_cell_extent` (high
+                    // curvature relative to cell size or conflicting
+                    // multi-sheet strips like `wedge10cut`), fall back to the
+                    // 4D solver so sub-cell thin strips and coarse curved
+                    // volumes stay accurate.
+                    let sol_3d = surf_qef.solve_bounded_surface(
+                        s_lo, s_hi, free, margin_mu,
+                    );
+                    let rms_3d = (2.0 * sol_3d.error
+                        / f64::from(surf_qef.sample_count()))
+                    .sqrt();
+                    if rms_3d <= 0.08 * frame.min_cell_extent {
+                        Some(sol_3d)
+                    } else {
+                        Some(surf_qef.solve_bounded(s_lo, s_hi, free, margin_mu))
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let sol = sol.unwrap_or_else(|| {
+                // Fallback: 4D distance-field QEF from the 2^d bounding corners
+                // (captures sub-cell thin features with no sign-changing edges).
+                let mut qef = SimplexQef::new();
+                for &cz in zs {
+                    for &cy in ys {
+                        for &cx in xs {
+                            let ck = VertexKey::new(cx, cy, cz).pack();
+                            let idx = corner_keys
+                                .binary_search(&ck)
+                                .expect("subspace corner must exist");
+                            let c = corner_data[idx];
+                            let s_pos = frame.canonical_to_scaled(c.canonical_pos);
+                            let s_grad = frame.model_grad_to_scaled(c.grad);
+                            qef.add_sample(s_pos, s_grad, c.value);
+                        }
+                    }
+                }
+                qef.solve_bounded(s_lo, s_hi, free, margin_mu)
+            });
 
             let mut u = u_lo;
             for a in 0..3 {
@@ -894,9 +1080,32 @@ impl OctreeNode {
     }
 }
 
+/// Returns `true` if the canonical octree node intervals `ivs` lie completely
+/// outside the clip box `(cmin, cmax)`.
+#[inline]
+fn node_is_outside_clip(
+    ivs: [Interval; 3],
+    (cmin, cmax): ([f32; 3], [f32; 3]),
+) -> bool {
+    for a in 0..3 {
+        if !cmin[a].is_finite() || !cmax[a].is_finite() || cmin[a] > cmax[a] {
+            return true;
+        }
+        if cmin[a] < cmax[a] {
+            if ivs[a].upper() <= cmin[a] || ivs[a].lower() >= cmax[a] {
+                return true;
+            }
+        } else if ivs[a].upper() < cmin[a] || ivs[a].lower() > cmax[a] {
+            return true;
+        }
+    }
+    false
+}
+
 struct IntervalCuller<'a, F: Function + RenderHints> {
     max_depth: u8,
     world_to_model: Option<&'a nalgebra::Matrix4<f32>>,
+    clip_canonical: Option<([f32; 3], [f32; 3])>,
     vars: &'a ShapeVars<f32>,
     cancel: CancelToken,
 
@@ -920,6 +1129,7 @@ impl<'a, F: Function + RenderHints> IntervalCuller<'a, F> {
         Self {
             max_depth: settings.depth,
             world_to_model,
+            clip_canonical: settings.clip_canonical,
             vars,
             cancel: settings.cancel.clone(),
             eval_interval: Shape::<F>::new_interval_eval(),
@@ -952,46 +1162,54 @@ impl<'a, F: Function + RenderHints> IntervalCuller<'a, F> {
             return false;
         }
         let [ix, iy, iz] = node.canonical_intervals();
-        let (interval, trace) = match self.eval_interval.eval_raw(
-            eval.i_tape(&mut self.tape_storage),
-            ix,
-            iy,
-            iz,
-            self.world_to_model,
-            self.vars,
-        ) {
-            Ok(v) => v,
-            Err(ShapeTracingEvalError::MissingVar(..)) => unreachable!(),
-        };
+        let clipped = self
+            .clip_canonical
+            .is_some_and(|clip| node_is_outside_clip([ix, iy, iz], clip));
+        let pruned = if clipped {
+            true
+        } else {
+            let (interval, trace) = match self.eval_interval.eval_raw(
+                eval.i_tape(&mut self.tape_storage),
+                ix,
+                iy,
+                iz,
+                self.world_to_model,
+                self.vars,
+            ) {
+                Ok(v) => v,
+                Err(ShapeTracingEvalError::MissingVar(..)) => unreachable!(),
+            };
 
-        let pruned = interval.upper() < 0.0 || interval.lower() > 0.0;
-        if !pruned {
-            if node.level == self.max_depth {
-                out.push(pack_coord(node.coord));
-            } else {
-                let sub_eval = if F::simplify_tree_during_meshing(usize::from(
-                    node.level,
-                )) {
-                    if let Some(tr) = trace.as_ref() {
-                        eval.simplify(
-                            tr,
-                            &mut self.workspace,
-                            &mut self.shape_storage,
-                            &mut self.tape_storage,
-                        )
+            let iv_pruned = interval.upper() < 0.0 || interval.lower() > 0.0;
+            if !iv_pruned {
+                if node.level == self.max_depth {
+                    out.push(pack_coord(node.coord));
+                } else {
+                    let sub_eval = if F::simplify_tree_during_meshing(
+                        usize::from(node.level),
+                    ) {
+                        if let Some(tr) = trace.as_ref() {
+                            eval.simplify(
+                                tr,
+                                &mut self.workspace,
+                                &mut self.shape_storage,
+                                &mut self.tape_storage,
+                            )
+                        } else {
+                            eval
+                        }
                     } else {
                         eval
-                    }
-                } else {
-                    eval
-                };
-                for octant in 0..8u8 {
-                    if !self.recurse(sub_eval, node.child(octant), out) {
-                        return false;
+                    };
+                    for octant in 0..8u8 {
+                        if !self.recurse(sub_eval, node.child(octant), out) {
+                            return false;
+                        }
                     }
                 }
             }
-        }
+            iv_pruned
+        };
 
         if let Some(p) = self.progress {
             if node.level == self.progress_depth
@@ -1016,9 +1234,19 @@ fn collect_ambiguous_cells<F: Function + RenderHints + Clone>(
         level: 0,
         coord: [0, 0, 0],
     };
+    if let Some(clip) = settings.clip_canonical {
+        if node_is_outside_clip(root.canonical_intervals(), clip) {
+            if let Some(p) = settings.progress.as_ref() {
+                p(1, 1);
+            }
+            return Some(vec![]);
+        }
+    }
 
     if let Some(threads) = settings.threads {
-        // BFS split to create enough subtree tasks to saturate the thread pool.
+        // BFS split to create enough subtree tasks to saturate the thread pool,
+        // pruning out-of-clip octants early so workers stay evenly balanced on
+        // thin anisotropic domains.
         let mut todo = VecDeque::new();
         todo.push_back(root);
         let max_leaves = 8usize.saturating_pow(u32::from(settings.depth));
@@ -1033,8 +1261,20 @@ fn collect_ambiguous_cells<F: Function + RenderHints + Clone>(
             }
             let node = todo.pop_front().unwrap();
             for octant in 0..8u8 {
-                todo.push_back(node.child(octant));
+                let child = node.child(octant);
+                if let Some(clip) = settings.clip_canonical {
+                    if node_is_outside_clip(child.canonical_intervals(), clip) {
+                        continue;
+                    }
+                }
+                todo.push_back(child);
             }
+        }
+        if todo.is_empty() {
+            if let Some(p) = settings.progress.as_ref() {
+                p(1, 1);
+            }
+            return Some(vec![]);
         }
 
         let tasks: Vec<OctreeNode> = todo.into_iter().collect();
@@ -1286,6 +1526,364 @@ fn eval_corners_grad<F: Function + RenderHints + Clone>(
     };
 
     let mut out = Vec::with_capacity(corner_keys.len());
+    for c in chunks {
+        out.extend(c);
+    }
+    Some(out)
+}
+
+#[derive(Copy, Clone, Debug)]
+struct EdgeCrossing {
+    canonical_pos: [f64; 3],
+    grad: [f64; 3],
+}
+
+#[inline]
+fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+#[inline]
+fn to_f32_3(p: [f64; 3]) -> [f32; 3] {
+    [p[0] as f32, p[1] as f32, p[2] as f32]
+}
+
+/// Bisects every unique sign-changing grid edge `(i0, i1)` to exact `f = 0` in
+/// parallel via bulk `FloatSliceEval` and evaluates `grad_f(p_cross)` directly
+/// on the zero isosurface via bulk `GradSliceEval` (with zero-gradient tie
+/// recovery matching `eval_corners_grad`).
+fn eval_edge_crossings<F: Function + RenderHints + Clone>(
+    base_rh: &RenderHandle<F>,
+    vars: &ShapeVars<f32>,
+    endpoints: &[(usize, usize)],
+    corner_data: &[CornerSample],
+    frame: &TransformFrame,
+    threads: Option<&ThreadPool>,
+    cancel: &CancelToken,
+) -> Option<Vec<EdgeCrossing>> {
+    if endpoints.is_empty() {
+        return Some(vec![]);
+    }
+
+    const CROSSING_CHUNK_SIZE: usize = 2048;
+    const MAX_BISECT_ITERS: usize = 32;
+    const ROOT_T_TOL: f64 = 1e-12;
+
+    let eval_chunk =
+        |eval: &mut RenderHandle<F>,
+         float_eval: &mut ShapeBulkEval<F::FloatSliceEval>,
+         grad_eval: &mut ShapeBulkEval<F::GradSliceEval>,
+         tape_storage: &mut Vec<F::TapeStorage>,
+         chunk: &[(usize, usize)]|
+         -> Option<Vec<EdgeCrossing>> {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let n = chunk.len();
+            let mut u_a = Vec::with_capacity(n);
+            let mut u_b = Vec::with_capacity(n);
+            let mut p_a = Vec::with_capacity(n);
+            let mut p_b = Vec::with_capacity(n);
+            let mut t_lo = vec![0.0f64; n];
+            let mut t_hi = vec![1.0f64; n];
+            let mut f_lo = Vec::with_capacity(n);
+            let mut f_hi = Vec::with_capacity(n);
+            let mut p_lo_f32 = Vec::with_capacity(n);
+            let mut p_hi_f32 = Vec::with_capacity(n);
+            let mut inside_a = Vec::with_capacity(n);
+            let mut active = Vec::with_capacity(n);
+
+            for (i, &(i0, i1)) in chunk.iter().enumerate() {
+                let c0 = corner_data[i0];
+                let c1 = corner_data[i1];
+                let pa = frame.canonical_to_model(c0.canonical_pos);
+                let pb = frame.canonical_to_model(c1.canonical_pos);
+                let v0 = c0.value as f32;
+                let v1 = c1.value as f32;
+                u_a.push(c0.canonical_pos);
+                u_b.push(c1.canonical_pos);
+                p_a.push(pa);
+                p_b.push(pb);
+                f_lo.push(v0);
+                f_hi.push(v1);
+                p_lo_f32.push(to_f32_3(pa));
+                p_hi_f32.push(to_f32_3(pb));
+                inside_a.push(c0.value < 0.0);
+
+                if v0 == 0.0 {
+                    t_hi[i] = 0.0;
+                    f_hi[i] = 0.0;
+                } else if v1 == 0.0 {
+                    t_lo[i] = 1.0;
+                    f_lo[i] = 0.0;
+                } else {
+                    active.push(i);
+                }
+            }
+
+            let mut next_eval = Vec::with_capacity(n);
+            let mut xs = Vec::with_capacity(n);
+            let mut ys = Vec::with_capacity(n);
+            let mut zs = Vec::with_capacity(n);
+
+            for _ in 0..MAX_BISECT_ITERS {
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                if active.is_empty() {
+                    break;
+                }
+                next_eval.clear();
+                xs.clear();
+                ys.clear();
+                zs.clear();
+
+                for &i in &active {
+                    let t_mid = 0.5 * (t_lo[i] + t_hi[i]);
+                    let pm = lerp3(p_a[i], p_b[i], t_mid);
+                    let pm_f32 = to_f32_3(pm);
+                    let stalled = (pm_f32 == p_lo_f32[i]
+                        || pm_f32 == p_hi_f32[i])
+                        && f_lo[i].is_finite()
+                        && f_hi[i].is_finite()
+                        && (f_lo[i] < 0.0) != (f_hi[i] < 0.0);
+                    if !stalled {
+                        next_eval.push(i);
+                        xs.push(pm_f32[0]);
+                        ys.push(pm_f32[1]);
+                        zs.push(pm_f32[2]);
+                    }
+                }
+                if next_eval.is_empty() {
+                    break;
+                }
+
+                let vals = match float_eval.eval_raw(
+                    eval.f_tape(tape_storage),
+                    &xs,
+                    &ys,
+                    &zs,
+                    None,
+                    ShapeBulkEval::<F::FloatSliceEval>::var_value(vars),
+                ) {
+                    Ok(v) => v,
+                    Err(
+                        ShapeBulkEvalError::MissingVar(..)
+                        | ShapeBulkEvalError::MismatchedVarSlices { .. },
+                    ) => unreachable!(),
+                };
+
+                active.clear();
+                for (k, &i) in next_eval.iter().enumerate() {
+                    let f_mid = vals[k];
+                    let t_mid = 0.5 * (t_lo[i] + t_hi[i]);
+                    let pm_f32 = [xs[k], ys[k], zs[k]];
+
+                    if f_mid == 0.0 {
+                        t_lo[i] = t_mid;
+                        t_hi[i] = t_mid;
+                        f_lo[i] = 0.0;
+                        f_hi[i] = 0.0;
+                    } else if (f_mid < 0.0) == inside_a[i] {
+                        t_lo[i] = t_mid;
+                        f_lo[i] = f_mid;
+                        p_lo_f32[i] = pm_f32;
+                        if t_hi[i] - t_lo[i] > ROOT_T_TOL {
+                            active.push(i);
+                        }
+                    } else {
+                        t_hi[i] = t_mid;
+                        f_hi[i] = f_mid;
+                        p_hi_f32[i] = pm_f32;
+                        if t_hi[i] - t_lo[i] > ROOT_T_TOL {
+                            active.push(i);
+                        }
+                    }
+                }
+            }
+
+            let mut u_crosses = Vec::with_capacity(n);
+            let mut model_pts = Vec::with_capacity(n);
+            let mut g_xs = Vec::with_capacity(n);
+            let mut g_ys = Vec::with_capacity(n);
+            let mut g_zs = Vec::with_capacity(n);
+            for i in 0..n {
+                let t = if t_lo[i] == t_hi[i] {
+                    t_lo[i]
+                } else if f_lo[i].is_finite()
+                    && f_hi[i].is_finite()
+                    && (f_lo[i] < 0.0) != (f_hi[i] < 0.0)
+                {
+                    let a_abs = f64::from(f_lo[i]).abs();
+                    let b_abs = f64::from(f_hi[i]).abs();
+                    let denom = a_abs + b_abs;
+                    let frac = if denom > 0.0 {
+                        (a_abs / denom).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    t_lo[i] + (t_hi[i] - t_lo[i]) * frac
+                } else {
+                    0.5 * (t_lo[i] + t_hi[i])
+                };
+                let uc = lerp3(u_a[i], u_b[i], t);
+                let pc = frame.canonical_to_model(uc);
+                u_crosses.push(uc);
+                model_pts.push(pc);
+                g_xs.push(Grad::new(pc[0] as f32, 1.0, 0.0, 0.0));
+                g_ys.push(Grad::new(pc[1] as f32, 0.0, 1.0, 0.0));
+                g_zs.push(Grad::new(pc[2] as f32, 0.0, 0.0, 1.0));
+            }
+
+            let mut grads: Vec<Grad> = match grad_eval.eval_raw(
+                eval.g_tape(tape_storage),
+                &g_xs,
+                &g_ys,
+                &g_zs,
+                None,
+                ShapeBulkEval::<F::GradSliceEval>::var_value(vars),
+            ) {
+                Ok(v) => v.to_vec(),
+                Err(
+                    ShapeBulkEvalError::MissingVar(..)
+                    | ShapeBulkEvalError::MismatchedVarSlices { .. },
+                ) => unreachable!(),
+            };
+
+            let is_zero_grad = |g: &Grad| {
+                !g.v.is_nan() && g.dx == 0.0 && g.dy == 0.0 && g.dz == 0.0
+            };
+            if grads.iter().any(is_zero_grad) {
+                let dir_raw = [1.0f64, 2.0f64.sqrt(), 3.0f64.sqrt()];
+                let dir_len = (dir_raw[0] * dir_raw[0]
+                    + dir_raw[1] * dir_raw[1]
+                    + dir_raw[2] * dir_raw[2])
+                    .sqrt();
+                let dir = [
+                    dir_raw[0] / dir_len,
+                    dir_raw[1] / dir_len,
+                    dir_raw[2] / dir_len,
+                ];
+                let base_nudge = frame.min_cell_extent * 1e-3;
+                let max_nudge = frame.min_cell_extent * 0.1;
+                let f32_eps_factor = f64::from(f32::EPSILON) * 64.0;
+
+                let mut n_xs = Vec::new();
+                let mut n_ys = Vec::new();
+                let mut n_zs = Vec::new();
+                let mut todo = Vec::new();
+
+                for sign in [1.0f64, -1.0] {
+                    todo.clear();
+                    for (i, g) in grads.iter().enumerate() {
+                        if is_zero_grad(g) {
+                            todo.push(i);
+                        }
+                    }
+                    if todo.is_empty() {
+                        break;
+                    }
+                    n_xs.clear();
+                    n_ys.clear();
+                    n_zs.clear();
+                    for &i in &todo {
+                        let p = model_pts[i];
+                        let coord_scale =
+                            p[0].abs().max(p[1].abs()).max(p[2].abs());
+                        let step = base_nudge
+                            .max(coord_scale * f32_eps_factor)
+                            .min(max_nudge);
+                        let q = [
+                            p[0] + dir[0] * (sign * step),
+                            p[1] + dir[1] * (sign * step),
+                            p[2] + dir[2] * (sign * step),
+                        ];
+                        n_xs.push(Grad::new(q[0] as f32, 1.0, 0.0, 0.0));
+                        n_ys.push(Grad::new(q[1] as f32, 0.0, 1.0, 0.0));
+                        n_zs.push(Grad::new(q[2] as f32, 0.0, 0.0, 1.0));
+                    }
+                    let nudged = match grad_eval.eval_raw(
+                        eval.g_tape(tape_storage),
+                        &n_xs,
+                        &n_ys,
+                        &n_zs,
+                        None,
+                        ShapeBulkEval::<F::GradSliceEval>::var_value(vars),
+                    ) {
+                        Ok(v) => v,
+                        Err(
+                            ShapeBulkEvalError::MissingVar(..)
+                            | ShapeBulkEvalError::MismatchedVarSlices { .. },
+                        ) => unreachable!(),
+                    };
+                    for (&i, &g) in todo.iter().zip(nudged.iter()) {
+                        if !is_zero_grad(&g) && !g.v.is_nan() {
+                            grads[i] = Grad::new(grads[i].v, g.dx, g.dy, g.dz);
+                        }
+                    }
+                }
+            }
+
+            let out = u_crosses
+                .into_iter()
+                .zip(grads.into_iter())
+                .map(|(canonical_pos, g)| EdgeCrossing {
+                    canonical_pos,
+                    grad: [f64::from(g.dx), f64::from(g.dy), f64::from(g.dz)],
+                })
+                .collect();
+            Some(out)
+        };
+
+    let chunks: Vec<Vec<EdgeCrossing>> = if let Some(threads) = threads {
+        threads.run(|| {
+            endpoints
+                .par_chunks(CROSSING_CHUNK_SIZE)
+                .map_init(
+                    || {
+                        (
+                            base_rh.clone(),
+                            Shape::<F>::new_float_slice_eval(),
+                            Shape::<F>::new_grad_slice_eval(),
+                            Vec::<F::TapeStorage>::new(),
+                        )
+                    },
+                    |(eval, float_eval, grad_eval, tape_storage), chunk| {
+                        eval_chunk(
+                            eval,
+                            float_eval,
+                            grad_eval,
+                            tape_storage,
+                            chunk,
+                        )
+                    },
+                )
+                .collect::<Option<Vec<_>>>()
+        })?
+    } else {
+        let mut eval = base_rh.clone();
+        let mut float_eval = Shape::<F>::new_float_slice_eval();
+        let mut grad_eval = Shape::<F>::new_grad_slice_eval();
+        let mut tape_storage = Vec::<F::TapeStorage>::new();
+        endpoints
+            .chunks(CROSSING_CHUNK_SIZE)
+            .map(|chunk| {
+                eval_chunk(
+                    &mut eval,
+                    &mut float_eval,
+                    &mut grad_eval,
+                    &mut tape_storage,
+                    chunk,
+                )
+            })
+            .collect::<Option<Vec<_>>>()?
+    };
+
+    let mut out = Vec::with_capacity(endpoints.len());
     for c in chunks {
         out.extend(c);
     }

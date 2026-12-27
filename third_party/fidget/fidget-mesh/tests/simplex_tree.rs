@@ -1149,4 +1149,98 @@ fn simplex_tree_empty_solid_depth0_cancel_and_progress() {
     let defaults = SimplexSettings::default();
     assert_eq!(defaults.margin_mu, DEFAULT_MARGIN_MU);
     assert_eq!(defaults.snap_alpha, 0.05);
+    assert_eq!(defaults.clip_canonical, None);
+}
+
+#[test]
+fn qef_solve_bounded_surface_locks_concave_curved_rim() {
+    // Flat plane `z = 0.7` meeting a concave circular wall of radius `R = 2.0`
+    // centered at `(2.4, 0.5)` inside cell `[0, 1]^3`: fixing `w = 0` via
+    // `solve_bounded_surface` keeps `z = 0.700` exact and places `(x, y)` on
+    // the circular wall, whereas 4D `solve_bounded` pulls toward `(c, +R)`.
+    let mut qef = SimplexQef::new();
+    qef.add_sample([0.3, 0.3, 0.7], [0.0, 0.0, 1.0], 0.0);
+    qef.add_sample([0.2, 0.7, 0.7], [0.0, 0.0, 1.0], 0.0);
+    for &theta_deg in &[-12.0f64, 0.0, 12.0] {
+        let th = theta_deg.to_radians();
+        let px = 2.4 - 2.0 * th.cos();
+        let py = 0.5 + 2.0 * th.sin();
+        // Outward normal of concave hole points toward the center `(2.4, 0.5)`.
+        qef.add_sample([px, py, 0.4], [th.cos(), -th.sin(), 0.0], 0.0);
+    }
+    let sol = qef.solve_bounded_surface([0.0; 3], [1.0; 3], [true; 3], 0.10);
+    assert!(
+        (sol.pos[2] - 0.7).abs() < 1e-11,
+        "surface QEF drifted off z=0.7 plane: {:?}",
+        sol.pos
+    );
+    let r = (sol.pos[0] - 2.4).hypot(sol.pos[1] - 0.5);
+    assert!(
+        (r - 2.0).abs() < 0.03,
+        "surface QEF drifted off r=2.0 wall: r={r}, pos={:?}",
+        sol.pos
+    );
+    assert_eq!(sol.value, 0.0);
+}
+
+#[test]
+fn simplex_tree_clip_canonical_prunes_outside_nodes() {
+    // Infinite vertical plane `x = 0` inside `[-1, 1]^3`, clipped to
+    // `y in [-0.25, 0.25]`, `z in [-0.5, 0.5]` at depth 4 (`cell_h = 0.125`).
+    let plane = bind_tree(Tree::x());
+    let unclipped = SimplexGrid::build(
+        &plane,
+        &SimplexSettings {
+            depth: 4,
+            ..Default::default()
+        },
+    )
+    .expect("unclipped build");
+
+    let clip = ([-1.0f32, -0.25, -0.5], [1.0f32, 0.25, 0.5]);
+    let clipped = SimplexGrid::build(
+        &plane,
+        &SimplexSettings {
+            depth: 4,
+            clip_canonical: Some(clip),
+            ..Default::default()
+        },
+    )
+    .expect("clipped build");
+
+    assert!(!clipped.cells().is_empty());
+    assert!(
+        clipped.cells().len() * 4 < unclipped.cells().len(),
+        "expected clip_canonical to prune >75% of cells: clipped={} unclipped={}",
+        clipped.cells().len(),
+        unclipped.cells().len()
+    );
+
+    // Every active cell (both Ambiguous and EmptyHalo) must overlap `clip`.
+    let cell_h = 2.0 / f64::from(clipped.resolution());
+    for cell in clipped.cells() {
+        for a in 0..3 {
+            let lo = -1.0 + f64::from(cell.coord[a]) * cell_h;
+            let hi = -1.0 + f64::from(cell.coord[a] + 1) * cell_h;
+            assert!(
+                hi > f64::from(clip.0[a]) - 1e-9 && lo < f64::from(clip.1[a]) + 1e-9,
+                "cell {:?} axis {a} [{lo}, {hi}] escaped clip [{}, {}]",
+                cell.coord,
+                clip.0[a],
+                clip.1[a]
+            );
+        }
+    }
+
+    // Inverted (empty) clip box produces an empty grid cleanly.
+    let empty_clip = SimplexGrid::build(
+        &plane,
+        &SimplexSettings {
+            depth: 4,
+            clip_canonical: Some(([0.5, 0.0, 0.0], [-0.5, 0.5, 0.5])),
+            ..Default::default()
+        },
+    )
+    .expect("empty clip succeeds");
+    assert!(empty_clip.cells().is_empty());
 }
