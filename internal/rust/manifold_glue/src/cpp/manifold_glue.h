@@ -27,6 +27,7 @@ ManifoldHandle* mglue_load_meshgl(const float* verts, size_t nverts,
 ManifoldHandle* mglue_boolean(const ManifoldHandle* a, const ManifoldHandle* b,
                               int op);
 ManifoldHandle* mglue_transform(const ManifoldHandle* h, const float* mat3x4);
+ManifoldHandle* mglue_simplify(const ManifoldHandle* h, double tolerance);
 int             mglue_to_stl(const ManifoldHandle* h, uint8_t** out_ptr,
                              size_t* out_len);
 void            mglue_release(ManifoldHandle* h);

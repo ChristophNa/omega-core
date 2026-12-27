@@ -88,7 +88,8 @@ Mesh flags (`-t stl`, `-t 3mf`, `-t glb`):
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--algo` | `mdc-repair` | `mdc-repair` (`mdc` with its folds repaired), `mdc` (manifold dual contouring: flat faces stay flat, sharp edges sharp) or `marching-cubes` |
+| `--algo` | `simplex` | `simplex` (quality-guarded simplex mesher with crossing-guarded QEM decimation), `mdc-repair` (`mdc` with its folds repaired), `mdc` (manifold dual contouring: flat faces stay flat, sharp edges sharp) or `marching-cubes` |
+| `--simplify-tol` | auto | post-meshing QEM decimation tolerance in mm for `simplex` (default: 1% of characteristic cell size; `0` disables decimation for raw output) |
 | `--coatings`, `--relief` | off | mesh each surface moved by its materials' coatings, or by their relief |
 | `--subdivision` | `9` | octree depth: 2^N cells across the box |
 | `--bbox` | the `@scene` box | `x0,y0,z0,x1,y1,z1`, or `auto` for the box the field fills. The `@scene` box is an edge of the scene's size centred on the origin; without `@scene`, `auto` is used. |

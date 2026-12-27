@@ -194,6 +194,7 @@ c_int voxel_ssao(uint32_t width, uint32_t height, uint32_t depth,
 
 RenderResult canvas_mesh_stl(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_simplex(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
+RenderResult canvas_mesh_stl_simplex_with_tolerance(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, double simplifyTol, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_marching_cubes(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 void         render_result_free(RenderResult result);
 
@@ -512,16 +513,26 @@ func MeshStl(canvasIndex CanvasIndex, subdivisionLevel int, bbox [6]float32, pro
 }
 
 // MeshStlSimplex generates a binary STL mesh using the Quality-Guarded Simplex Mesher
-// (bounded QEF, uniform-depth halo octree, 48-tet marching, and unified ON == IN
-// Shewchuk snapping). `subdivisionLevel` is the uniform octree depth and `bbox` is
-// the world-space [xmin, ymin, zmin, xmax, ymax, zmax] meshing region.
+// (bounded QEF, uniform-depth halo octree, 48-tet marching, unified ON == IN
+// Shewchuk snapping, and default cell-scaled QEM post-decimation). `subdivisionLevel`
+// is the uniform octree depth and `bbox` is the world-space [xmin, ymin, zmin, xmax,
+// ymax, zmax] meshing region.
 func MeshStlSimplex(canvasIndex CanvasIndex, subdivisionLevel int, bbox [6]float32, progressFn ProgressFunc) ([]byte, error) {
+	return MeshStlSimplexWithTolerance(canvasIndex, subdivisionLevel, bbox, SimplexSimplifyAuto, progressFn)
+}
+
+// MeshStlSimplexWithTolerance is like MeshStlSimplex with an explicit QEM decimation
+// tolerance in world units: negative uses the automatic cell-scaled default
+// (SimplexSimplifyAuto), 0 disables decimation to return raw simplex output
+// (SimplexSimplifyDisabled), and positive values set the maximum RMS plane error.
+func MeshStlSimplexWithTolerance(canvasIndex CanvasIndex, subdivisionLevel int, bbox [6]float32, simplifyTol float64, progressFn ProgressFunc) ([]byte, error) {
 	setProgressFunc(progressFn)
 	defer setProgressFunc(nil)
 
-	result := C.canvas_mesh_stl_simplex(C.CanvasIndex(canvasIndex), C.int(subdivisionLevel),
+	result := C.canvas_mesh_stl_simplex_with_tolerance(C.CanvasIndex(canvasIndex), C.int(subdivisionLevel),
 		C.float(bbox[0]), C.float(bbox[1]), C.float(bbox[2]),
 		C.float(bbox[3]), C.float(bbox[4]), C.float(bbox[5]),
+		C.double(simplifyTol),
 		C.ProgressCallback(C.goProgressCallback))
 	defer C.render_result_free(result)
 

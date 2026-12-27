@@ -31,6 +31,7 @@ extern "C" {
     ) -> *mut c_void;
     fn mglue_boolean(a: *const c_void, b: *const c_void, op: c_int) -> *mut c_void;
     fn mglue_transform(h: *const c_void, mat3x4: *const f32) -> *mut c_void;
+    fn mglue_simplify(h: *const c_void, tolerance: f64) -> *mut c_void;
     fn mglue_to_stl(
         h: *const c_void,
         out_ptr: *mut *mut u8,
@@ -65,6 +66,14 @@ pub unsafe extern "C" fn manifold_transform(
     mat3x4: *const f32,
 ) -> *mut ManifoldHandle {
     mglue_transform(h as *const c_void, mat3x4) as *mut ManifoldHandle
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn manifold_simplify(
+    h: *const ManifoldHandle,
+    tolerance: f64,
+) -> *mut ManifoldHandle {
+    mglue_simplify(h as *const c_void, tolerance) as *mut ManifoldHandle
 }
 
 #[no_mangle]

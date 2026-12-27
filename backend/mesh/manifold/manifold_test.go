@@ -3,6 +3,7 @@ package manifold
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"runtime"
 	"testing"
 )
@@ -144,6 +145,49 @@ func TestTransformReleasesIndependently(t *testing.T) {
 	// Source must remain valid.
 	if _, err := ToSTL(h); err != nil {
 		t.Fatalf("input corrupted after Transform: %v", err)
+	}
+}
+
+func TestSimplifyReleasesIndependently(t *testing.T) {
+	v, tris := unitCubeMesh()
+	h, err := Load(v, tris)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer h.Release()
+
+	out, err := Simplify(h, 1e-4)
+	if err != nil {
+		t.Fatalf("Simplify: %v", err)
+	}
+	if !out.Valid() {
+		t.Fatal("Simplify returned zero handle")
+	}
+	defer out.Release()
+
+	stl, err := ToSTL(out)
+	if err != nil {
+		t.Fatalf("ToSTL(simplified): %v", err)
+	}
+	if count := binary.LittleEndian.Uint32(stl[80:84]); count != 12 {
+		t.Fatalf("simplified unit cube has %d triangles, want 12", count)
+	}
+	// Source must remain valid.
+	if _, err := ToSTL(h); err != nil {
+		t.Fatalf("input corrupted after Simplify: %v", err)
+	}
+
+	// Reject invalid tolerances and invalid handle.
+	for _, badTol := range []float64{-1e-3, math.NaN(), math.Inf(1)} {
+		bad, err := Simplify(h, badTol)
+		if err == nil {
+			bad.Release()
+			t.Fatalf("Simplify(%v): expected error, got nil", badTol)
+		}
+	}
+	if bad, err := Simplify(Handle{}, 0); err == nil {
+		bad.Release()
+		t.Fatal("Simplify(zero handle): expected error, got nil")
 	}
 }
 

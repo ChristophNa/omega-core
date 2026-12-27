@@ -13,8 +13,16 @@ import (
 const AlgorithmMDCRepair = "mdc-repair"
 
 // AlgorithmSimplex is the Quality-Guarded Simplex Mesher (bounded QEF, uniform-depth halo octree,
-// 48-tet marching, and unified ON == IN Shewchuk snapping).
+// 48-tet marching, unified ON == IN Shewchuk snapping, and crossing-guarded QEM post-decimation).
 const AlgorithmSimplex = "simplex"
+
+// SimplexSimplifyAuto selects the default cell-scaled QEM decimation tolerance
+// (1% of the characteristic octree cell size) for AlgorithmSimplex.
+const SimplexSimplifyAuto = -1.0
+
+// SimplexSimplifyDisabled disables post-meshing decimation for AlgorithmSimplex,
+// returning raw undecimated simplex output.
+const SimplexSimplifyDisabled = 0.0
 
 // PadBbox grows bbox by cells of an octree of depth subdivisionLevel over it, on every axis: room for a surface lying
 // on the box to fall inside the mesher's cells. The room is the mesh's own cells, so it halves with each level. An
@@ -43,13 +51,29 @@ func PadBbox(bbox [6]float32, subdivisionLevel, cells int) [6]float32 {
 // GenerateSTL meshes the union of treeIndices into binary STL bytes using
 // "marching-cubes", Manifold Dual Contouring ("mdc"), MDC with its folds
 // repaired against the union's field (AlgorithmMDCRepair), or the
-// Quality-Guarded Simplex Mesher (AlgorithmSimplex).
+// Quality-Guarded Simplex Mesher (AlgorithmSimplex) with automatic cell-scaled
+// QEM post-decimation.
 // It assumes the caller holds fidget.Lock().
 func GenerateSTL(
 	treeIndices []TreeIndex,
 	subdivisionLevel int,
 	bbox [6]float32,
 	algorithm string,
+	progressFn func(completed, total uint32, status string),
+) ([]byte, error) {
+	return GenerateSTLWithSimplify(treeIndices, subdivisionLevel, bbox, algorithm, SimplexSimplifyAuto, progressFn)
+}
+
+// GenerateSTLWithSimplify is like GenerateSTL, additionally passing simplifyTol
+// to AlgorithmSimplex (SimplexSimplifyAuto for automatic cell-scaled decimation,
+// SimplexSimplifyDisabled for raw undecimated output, or a positive world-unit
+// tolerance). Non-simplex algorithms ignore simplifyTol.
+func GenerateSTLWithSimplify(
+	treeIndices []TreeIndex,
+	subdivisionLevel int,
+	bbox [6]float32,
+	algorithm string,
+	simplifyTol float64,
 	progressFn func(completed, total uint32, status string),
 ) ([]byte, error) {
 	if len(treeIndices) == 0 {
@@ -107,7 +131,7 @@ func GenerateSTL(
 				}
 			}
 		}
-		stlBytes, err = MeshStlSimplex(canvasIndex, subdivisionLevel, bbox, simplexFn)
+		stlBytes, err = MeshStlSimplexWithTolerance(canvasIndex, subdivisionLevel, bbox, simplifyTol, simplexFn)
 		if err != nil {
 			return nil, fmt.Errorf("simplex mesher failed to generate stl: %v", err)
 		}

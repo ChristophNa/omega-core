@@ -19,7 +19,8 @@ func TestParseFlags_Defaults(t *testing.T) {
 	assert.Equal(t, "foo.json", cfg.ResolveMetaPath())
 	assert.Equal(t, false, cfg.NoMeta)
 	assert.Equal(t, 9, cfg.Subdivision)
-	assert.Equal(t, "mdc-repair", cfg.Algo)
+	assert.Equal(t, "simplex", cfg.Algo)
+	assert.Equal(t, false, cfg.HasSimplifyTol)
 	assert.Equal(t, 0.0, cfg.Time)
 	assert.Equal(t, 1, cfg.OptLevel)
 	assert.Equal(t, false, cfg.Standalone)
@@ -128,6 +129,22 @@ func TestParseFlags_AlgoValidation(t *testing.T) {
 	_, err := config.ParseFlags([]string{"--algo", "unknown", "model.gsl"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported --algo")
+}
+
+func TestParseFlags_SimplifyTol(t *testing.T) {
+	cfg, err := config.ParseFlags([]string{"--simplify-tol", "0", "model.gsl"})
+	require.NoError(t, err)
+	assert.Equal(t, true, cfg.HasSimplifyTol)
+	assert.Equal(t, 0.0, cfg.SimplifyTol)
+
+	cfg, err = config.ParseFlags([]string{"--simplify-tol", "0.02", "model.gsl"})
+	require.NoError(t, err)
+	assert.Equal(t, true, cfg.HasSimplifyTol)
+	assert.Equal(t, 0.02, cfg.SimplifyTol)
+
+	_, err = config.ParseFlags([]string{"--simplify-tol", "-0.01", "model.gsl"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid --simplify-tol")
 }
 
 func TestParseFlags_InvalidBbox(t *testing.T) {
