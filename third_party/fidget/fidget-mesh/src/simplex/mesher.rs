@@ -1,5 +1,14 @@
 //! 48-tetrahedron Marching Tetrahedra extraction and unified `ON ≡ IN`
 //! Shewchuk near-vertex surface snapping (Invariant 2).
+//!
+//! Combines the 48-tetrahedron per-cell decomposition and Marching Tetrahedra
+//! extraction from Matt Keeter's `libfive` simplex mesher and SIGGRAPH 2020
+//! paper (*Massively Parallel Rendering of Complex Closed-Form Implicit
+//! Surfaces*, ACM Trans. Graph. 39(4), 2020) with the near-vertex
+//! `alpha`-snapping technique of Labelle & Shewchuk (*Isosurface Stuffing:
+//! Fast Tetrahedral Meshes with Good Dihedral Angles*, SIGGRAPH 2007, ACM
+//! Trans. Graph. 26(3), Article 57), guarded by strict tet non-inversion and
+//! exact local 2-manifoldness.
 
 use super::tree::{SimplexGrid, SimplexVertex};
 use crate::Mesh;

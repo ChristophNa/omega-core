@@ -1,5 +1,8 @@
 //! 4D distance-field bounded Quadratic Error Function (QEF) solver in `f64`.
 //!
+//! Based on the 4D distance-field QEF formulation from Matt Keeter's `libfive`
+//! simplex mesher and SIGGRAPH 2020 paper (*Massively Parallel Rendering of
+//! Complex Closed-Form Implicit Surfaces*, ACM Trans. Graph. 39(4), 2020).
 //! Accumulates corner linearizations `g_i · (x - p_i) + v_i ≈ w` using
 //! incremental Givens QR factorization and solves over the free spatial
 //! coordinates plus estimated distance `w` inside the strictly interior box

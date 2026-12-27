@@ -1,5 +1,13 @@
 //! Parallel uniform-depth Simplex Octree with 1-cell `EMPTY` halo and
 //! integer-keyed shared scaffold vertices.
+//!
+//! Adapts the simplex octree vertex scaffold (8 corners + 12 edge vertices +
+//! 6 face vertices + 1 cell vertex per active cell) from Matt Keeter's
+//! SIGGRAPH 2020 paper (*Massively Parallel Rendering of Complex Closed-Form
+//! Implicit Surfaces*, ACM Trans. Graph. 39(4), 2020) and `libfive`, keeping
+//! cells at uniform leaf depth with a 1-cell `EMPTY` halo around `AMBIGUOUS`
+//! leaves so neighboring cells never mismatch in depth during surface
+//! extraction and snapping.
 
 use super::qef::SimplexQef;
 use crate::ProgressSink;
@@ -759,16 +767,10 @@ impl SimplexGrid {
         self.snap_alpha
     }
 
-    /// Returns the minimum physical cell edge length at this grid's depth.
-    #[inline]
-    pub fn min_cell_extent(&self) -> f64 {
-        TransformFrame::from_matrix(&self.world_to_model, self.depth).min_cell_extent
-    }
-
     /// Returns the geometric-mean physical cell edge length
     /// `(h_x * h_y * h_z)^(1/3)` at this grid's depth.
     ///
-    /// Equals [`Self::min_cell_extent`] on isotropic grids and provides a
+    /// Equals the physical cell edge length on isotropic grids and provides a
     /// balanced characteristic cell size on anisotropic bounding boxes.
     #[inline]
     pub fn mean_cell_extent(&self) -> f64 {

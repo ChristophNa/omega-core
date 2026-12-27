@@ -1,17 +1,19 @@
 //! Octree construction and meshing
 //!
-//! This module implements
-//! [Manifold Dual Contouring](https://people.engr.tamu.edu/schaefer/research/dualsimp_tvcg.pdf),
-//! to generate a triangle mesh from an implicit surface (or anything
-//! implementing [`Shape`](fidget_core::shape::Shape)).
+//! This crate provides two implicit-surface meshers over any
+//! [`Shape`](fidget_core::shape::Shape):
 //!
-//! The resulting meshes should be
-//! - Manifold
-//! - Watertight
-//! - Preserving sharp features (corners / edges)
-//!
-//! However, they may contain self-intersections, and are not guaranteed to
-//! catch thin features (below the sampling grid resolution).
+//! - [`Octree`]: [Manifold Dual Contouring](https://people.engr.tamu.edu/schaefer/research/dualsimp_tvcg.pdf)
+//!   (Schaefer, Ju & Warren, 2007) — fast, manifold, watertight, and preserves
+//!   sharp features, though meshes may self-intersect on thin or grazing
+//!   features.
+//! - [`simplex`]: the Quality-Guarded Simplex Mesher, building on Matt
+//!   Keeter's SIGGRAPH 2020 paper (*Massively Parallel Rendering of Complex
+//!   Closed-Form Implicit Surfaces*, ACM Trans. Graph. 39(4), 2020) and
+//!   `libfive` simplex meshing, combined with Labelle & Shewchuk's
+//!   *Isosurface Stuffing* (SIGGRAPH 2007) near-vertex snapping and
+//!   crossing-guarded QEM decimation for watertight, self-intersection-free
+//!   meshes.
 //!
 //! The resulting [`Mesh`] objects can be written out as STL files.
 //!
