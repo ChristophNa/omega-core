@@ -22,6 +22,9 @@ use fidget::{
     Context,
 };
 use fidget_mesh::{
+    certified_mdc::{
+        mesh_certified_mdc, CertifiedMdcSettings, MAX_CERTIFIED_MDC_DEPTH,
+    },
     simplex::{
         decimate_mesh, DecimateSettings, SimplexGrid, SimplexSettings,
         DEFAULT_DECIMATE_TOLERANCE_FRAC, MAX_SIMPLEX_DEPTH,
@@ -734,6 +737,139 @@ fn canvas_mesh_stl_simplex_inner(
         decimate_mesh(&mut mesh, &dec_settings);
     }
 
+    progress_cb(3, 0);
+    let mut stl_bytes: Vec<u8> = Vec::new();
+    if mesh.write_stl(&mut stl_bytes).is_err() {
+        return build_render_error(-21);
+    }
+
+    if stl_bytes.is_empty() {
+        return build_render_error(-22);
+    }
+
+    progress_cb(4, 0);
+    build_render_result(stl_bytes)
+}
+
+/// Generate an STL mesh using Adaptive Isotropic Manifold Dual Contouring with
+/// the Ju & Udeshi (2006) cell-contained crossing guarantee (`certified-mdc`).
+///
+/// `depth` controls the base octree depth (`0..=MAX_CERTIFIED_MDC_DEPTH`).
+/// `bbox` is the world-space meshing region as 6 floats:
+/// `xmin, ymin, zmin, xmax, ymax, zmax` (automatically padded to a 1:1:1
+/// isotropic cube around its center).
+/// Returns binary STL data.
+#[no_mangle]
+pub extern "C" fn canvas_mesh_stl_certified_mdc(
+    canvas_index: u64,
+    depth: c_int,
+    bbox_min_x: f32,
+    bbox_min_y: f32,
+    bbox_min_z: f32,
+    bbox_max_x: f32,
+    bbox_max_y: f32,
+    bbox_max_z: f32,
+    progress_cb: ProgressCallback,
+) -> RenderResult {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        canvas_mesh_stl_certified_mdc_inner(
+            canvas_index,
+            depth,
+            [bbox_min_x, bbox_min_y, bbox_min_z],
+            [bbox_max_x, bbox_max_y, bbox_max_z],
+            progress_cb,
+        )
+    })) {
+        Ok(result) => result,
+        Err(_) => build_render_error(-25), // panic during meshing
+    }
+}
+
+fn canvas_mesh_stl_certified_mdc_inner(
+    canvas_index: u64,
+    depth: c_int,
+    bbox_min: [f32; 3],
+    bbox_max: [f32; 3],
+    progress_cb: ProgressCallback,
+) -> RenderResult {
+    if depth < 0 || depth > MAX_CERTIFIED_MDC_DEPTH as c_int {
+        return build_render_error(-20);
+    }
+
+    let canvases = CANVASES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(canvas) = canvases.get(canvas_index as usize) else {
+        return build_render_error(-20);
+    };
+
+    let trees = TREES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let ctx = &canvas.ctx;
+    let node = canvas.node.clone();
+
+    let input_values = INPUT_VALUES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut shape_vars = ShapeVars::<f32>::new();
+    for (tree_index, value) in input_values.iter() {
+        let tree = &trees[*tree_index];
+        if let Some(var) = tree.var() {
+            if let Some(index) = var.index() {
+                shape_vars.insert(index, *value as f32);
+            }
+        }
+    }
+
+    let world_to_model = world_to_model_from_bbox(bbox_min, bbox_max);
+
+    // Phase signals: 1 = building adaptive octree & certifying crossings,
+    // 3 = writing STL, 4 = done.
+    progress_cb(1, 0);
+
+    let grid_progress: fidget_mesh::ProgressSink = std::sync::Arc::new(
+        move |completed: u32, total: u32| {
+            if total > 0 {
+                progress_cb(completed, total);
+            }
+        },
+    );
+
+    let settings = CertifiedMdcSettings {
+        depth: depth as u8,
+        world_to_model,
+        progress: Some(grid_progress),
+        ..Default::default()
+    };
+
+    let use_vm = ctx.contains_mesh_oracle(node);
+    let build_err_code = if shape_vars.is_empty() { -23 } else { -24 };
+    let mesh = if use_vm {
+        let shape = match VmShape::new(ctx, node) {
+            Ok(s) => s,
+            Err(_) => return build_render_error(-20),
+        };
+        let bound = match shape.bind(&shape_vars) {
+            Ok(b) => b,
+            Err(_) => return build_render_error(build_err_code),
+        };
+        match mesh_certified_mdc(&bound, &settings) {
+            Some(m) => m,
+            None => return build_render_error(build_err_code),
+        }
+    } else {
+        let shape = match fidget::jit::JitShape::new(ctx, node) {
+            Ok(s) => s,
+            Err(_) => return build_render_error(-20),
+        };
+        let bound = match shape.bind(&shape_vars) {
+            Ok(b) => b,
+            Err(_) => return build_render_error(build_err_code),
+        };
+        match mesh_certified_mdc(&bound, &settings) {
+            Some(m) => m,
+            None => return build_render_error(build_err_code),
+        }
+    };
+
+    progress_cb(2, 0);
     progress_cb(3, 0);
     let mut stl_bytes: Vec<u8> = Vec::new();
     if mesh.write_stl(&mut stl_bytes).is_err() {
@@ -2193,5 +2329,38 @@ mod tests {
 
         assert!(raw_tris > 1000, "expected dense raw cube mesh, got {raw_tris}");
         assert_eq!(dec_tris, 12, "expected decimated cube to collapse to 12 tris, got {dec_tris}");
+    }
+
+    #[test]
+    fn ffi_canvas_mesh_stl_certified_mdc_sphere_and_invalid_args() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear();
+        let x = new_x();
+        let y = new_y();
+        let z = new_z();
+        let r2 = tree_add(tree_add(tree_square(x), tree_square(y)), tree_square(z));
+        let sphere = tree_sub(tree_sqrt(r2), new_const(5.0));
+        let canvas_index = build_canvas(sphere);
+
+        let res = canvas_mesh_stl_certified_mdc(
+            canvas_index, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, noop_progress,
+        );
+        assert_eq!(res.code, 0, "canvas_mesh_stl_certified_mdc returned error {}", res.code);
+        let bytes = unsafe { std::slice::from_raw_parts(res.data, res.len) };
+        let n_tris = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+        assert!(n_tris > 100, "expected >100 triangles for sphere, got {n_tris}");
+        render_result_free(res);
+
+        let neg_depth = canvas_mesh_stl_certified_mdc(
+            canvas_index, -1, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, noop_progress,
+        );
+        assert_eq!(neg_depth.code, -20);
+        render_result_free(neg_depth);
+
+        let bad_canvas = canvas_mesh_stl_certified_mdc(
+            999_999, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, noop_progress,
+        );
+        assert_eq!(bad_canvas.code, -20);
+        render_result_free(bad_canvas);
     }
 }

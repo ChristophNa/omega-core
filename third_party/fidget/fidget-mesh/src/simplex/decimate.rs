@@ -35,6 +35,7 @@
 //!   and Fast Robust Geometric Predicates"*, Discrete & Computational
 //!   Geometry, 18(3):305–363, 1997.
 
+use crate::predicates::{aabb_of_tri, aabb_overlaps, orient3d, tris_cross};
 use crate::Mesh;
 use nalgebra::{Matrix3, SymmetricEigen, Vector3};
 use ordered_float::OrderedFloat;
@@ -268,173 +269,6 @@ impl PartialOrd for HeapEntry {
 }
 
 // ============================================================================
-// Exact Shewchuk orient3d and triangle-triangle crossing test (matches
-// internal/meshcheck/crossings.go bit-for-bit on stored f32 coordinates).
-// ============================================================================
-
-#[inline]
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
-    let sum = a + b;
-    let bv = sum - a;
-    let av = sum - bv;
-    (sum, (a - av) + (b - bv))
-}
-
-struct Expansion {
-    parts: [f64; 48],
-    n: usize,
-}
-
-impl Expansion {
-    #[inline]
-    fn new() -> Self {
-        Self {
-            parts: [0.0; 48],
-            n: 0,
-        }
-    }
-
-    #[inline]
-    fn add(&mut self, x: f64) {
-        let mut q = x;
-        let mut m = 0usize;
-        for i in 0..self.n {
-            let (sum, err) = two_sum(q, self.parts[i]);
-            if err != 0.0 {
-                self.parts[m] = err;
-                m += 1;
-            }
-            q = sum;
-        }
-        if q != 0.0 {
-            self.parts[m] = q;
-            m += 1;
-        }
-        self.n = m;
-    }
-
-    #[inline]
-    fn sign(&self) -> i8 {
-        if self.n == 0 {
-            0
-        } else if self.parts[self.n - 1] > 0.0 {
-            1
-        } else {
-            -1
-        }
-    }
-}
-
-fn exact_orient3d(
-    a: [f32; 3],
-    b: [f32; 3],
-    c: [f32; 3],
-    d: [f32; 3],
-) -> i8 {
-    for p in [a, b, c, d] {
-        if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
-            return 0;
-        }
-    }
-    let mut e = Expansion::new();
-    let mut triple = |x: f32, y: f32, z: f32, sign: f64| {
-        let xy = (x as f64) * (y as f64);
-        let z64 = z as f64;
-        let hi = xy * z64;
-        let lo = xy.mul_add(z64, -hi);
-        e.add(sign * hi);
-        e.add(sign * lo);
-    };
-    let mut det3 = |p: [f32; 3], q: [f32; 3], r: [f32; 3], sign: f64| {
-        triple(p[0], q[1], r[2], sign);
-        triple(p[0], q[2], r[1], -sign);
-        triple(p[1], q[2], r[0], sign);
-        triple(p[1], q[0], r[2], -sign);
-        triple(p[2], q[0], r[1], sign);
-        triple(p[2], q[1], r[0], -sign);
-    };
-    det3(b, c, d, -1.0);
-    det3(a, c, d, 1.0);
-    det3(a, b, d, -1.0);
-    det3(a, b, c, 1.0);
-    e.sign()
-}
-
-/// Exact sign of `det([a-d, b-d, c-d])` for `f32` points, using a fast `f64`
-/// Shewchuk error filter with exact expansion fallback.
-#[inline]
-fn orient3d(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> i8 {
-    let adx = (a[0] as f64) - (d[0] as f64);
-    let ady = (a[1] as f64) - (d[1] as f64);
-    let adz = (a[2] as f64) - (d[2] as f64);
-    let bdx = (b[0] as f64) - (d[0] as f64);
-    let bdy = (b[1] as f64) - (d[1] as f64);
-    let bdz = (b[2] as f64) - (d[2] as f64);
-    let cdx = (c[0] as f64) - (d[0] as f64);
-    let cdy = (c[1] as f64) - (d[1] as f64);
-    let cdz = (c[2] as f64) - (d[2] as f64);
-
-    let bdxcdy = bdx * cdy;
-    let cdxbdy = cdx * bdy;
-    let cdxady = cdx * ady;
-    let adxcdy = adx * cdy;
-    let adxbdy = adx * bdy;
-    let bdxady = bdx * ady;
-
-    let det = adz * (bdxcdy - cdxbdy)
-        + bdz * (cdxady - adxcdy)
-        + cdz * (adxbdy - bdxady);
-    let permanent = (bdxcdy.abs() + cdxbdy.abs()) * adz.abs()
-        + (cdxady.abs() + adxcdy.abs()) * bdz.abs()
-        + (adxbdy.abs() + bdxady.abs()) * cdz.abs();
-
-    const EPS: f64 = 1.0 / ((1u64 << 53) as f64);
-    const ERR_BOUND: f64 = (7.0 + 56.0 * EPS) * EPS;
-    let bound = ERR_BOUND * permanent;
-    if det > bound {
-        return 1;
-    }
-    if -det > bound {
-        return -1;
-    }
-    exact_orient3d(a, b, c, d)
-}
-
-#[inline]
-fn edge_crosses_tri(s: [[f32; 3]; 3], t: [[f32; 3]; 3]) -> bool {
-    let side = [
-        orient3d(t[0], t[1], t[2], s[0]),
-        orient3d(t[0], t[1], t[2], s[1]),
-        orient3d(t[0], t[1], t[2], s[2]),
-    ];
-    for i in 0..3 {
-        let j = (i + 1) % 3;
-        let sp = side[i];
-        let sq = side[j];
-        if sp == 0 || sq == 0 || sp == sq {
-            continue;
-        }
-        let p = s[i];
-        let q = s[j];
-        let w = orient3d(p, q, t[0], t[1]);
-        if w != 0
-            && orient3d(p, q, t[1], t[2]) == w
-            && orient3d(p, q, t[2], t[0]) == w
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Exact triangle-triangle crossing predicate on `f32` vertex coordinates.
-/// Matches `internal/meshcheck.Crossings` exactly.
-#[inline]
-fn tris_cross(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> bool {
-    edge_crosses_tri(a, b) || edge_crosses_tri(b, a)
-}
-
-// ============================================================================
 // Dynamic AABB BVH (Box2D-style balanced binary tree with per-axis tight fat boxes)
 // ============================================================================
 
@@ -453,21 +287,6 @@ impl BvhNode {
     fn is_leaf(&self) -> bool {
         self.right == NONE
     }
-}
-
-#[inline]
-fn aabb_of_tri(t: [[f32; 3]; 3]) -> ([f32; 3], [f32; 3]) {
-    let lo = [
-        t[0][0].min(t[1][0]).min(t[2][0]),
-        t[0][1].min(t[1][1]).min(t[2][1]),
-        t[0][2].min(t[1][2]).min(t[2][2]),
-    ];
-    let hi = [
-        t[0][0].max(t[1][0]).max(t[2][0]),
-        t[0][1].max(t[1][1]).max(t[2][1]),
-        t[0][2].max(t[1][2]).max(t[2][2]),
-    ];
-    (lo, hi)
 }
 
 /// Per-axis fattening: keeps flat triangles razor-thin along their normal axis
@@ -495,21 +314,6 @@ fn aabb_union(
         [lo0[0].min(lo1[0]), lo0[1].min(lo1[1]), lo0[2].min(lo1[2])],
         [hi0[0].max(hi1[0]), hi0[1].max(hi1[1]), hi0[2].max(hi1[2])],
     )
-}
-
-#[inline]
-fn aabb_overlaps(
-    lo0: [f32; 3],
-    hi0: [f32; 3],
-    lo1: [f32; 3],
-    hi1: [f32; 3],
-) -> bool {
-    lo0[0] <= hi1[0]
-        && hi0[0] >= lo1[0]
-        && lo0[1] <= hi1[1]
-        && hi0[1] >= lo1[1]
-        && lo0[2] <= hi1[2]
-        && hi0[2] >= lo1[2]
 }
 
 #[inline]

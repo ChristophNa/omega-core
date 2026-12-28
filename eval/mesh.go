@@ -27,7 +27,7 @@ type MeshOptions struct {
 	// bounded (ReturnBox), else the box the field fills, found by sampling as gsl compile
 	// --bbox auto finds it, with defs applied.
 	Region *[6]float64
-	// Algorithm is "simplex", "mdc-repair", "mdc", or "marching-cubes"; "" takes "simplex".
+	// Algorithm is "simplex", "certified-mdc", "mdc-repair", "mdc", or "marching-cubes"; "" takes "simplex".
 	Algorithm string
 	// SimplifyTolerance configures post-meshing QEM decimation for "simplex" in mm:
 	// nil takes the automatic cell-scaled default, 0 disables decimation (raw simplex output),

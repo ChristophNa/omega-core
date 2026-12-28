@@ -195,6 +195,7 @@ c_int voxel_ssao(uint32_t width, uint32_t height, uint32_t depth,
 RenderResult canvas_mesh_stl(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_simplex(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_simplex_with_tolerance(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, double simplifyTol, ProgressCallback progress_cb);
+RenderResult canvas_mesh_stl_certified_mdc(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_marching_cubes(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 void         render_result_free(RenderResult result);
 
@@ -549,6 +550,36 @@ func MeshStlSimplexWithTolerance(canvasIndex CanvasIndex, subdivisionLevel int, 
 	}
 
 	return nil, fmt.Errorf("mesh stl simplex failed: %d", result.code)
+}
+
+// MeshStlCertifiedMDC generates a binary STL mesh using Adaptive Isotropic
+// Manifold Dual Contouring with the Ju & Udeshi (2006) cell-contained crossing
+// guarantee. `subdivisionLevel` is the base octree depth and `bbox` is the
+// world-space [xmin, ymin, zmin, xmax, ymax, zmax] meshing region (padded to
+// an isotropic 1:1:1 cube around its center).
+func MeshStlCertifiedMDC(canvasIndex CanvasIndex, subdivisionLevel int, bbox [6]float32, progressFn ProgressFunc) ([]byte, error) {
+	setProgressFunc(progressFn)
+	defer setProgressFunc(nil)
+
+	result := C.canvas_mesh_stl_certified_mdc(C.CanvasIndex(canvasIndex), C.int(subdivisionLevel),
+		C.float(bbox[0]), C.float(bbox[1]), C.float(bbox[2]),
+		C.float(bbox[3]), C.float(bbox[4]), C.float(bbox[5]),
+		C.ProgressCallback(C.goProgressCallback))
+	defer C.render_result_free(result)
+
+	safeSlice := make([]byte, result.len)
+	if result.len > 0 {
+		unsafeSlice := unsafe.Slice(result.data, result.len)
+		for i := range int(result.len) {
+			safeSlice[i] = byte(unsafeSlice[i])
+		}
+	}
+
+	if result.code == 0 {
+		return safeSlice, nil
+	}
+
+	return nil, fmt.Errorf("mesh stl certified-mdc failed: %d", result.code)
 }
 
 // ProgressFunc is called with (completed, total) slice counts during marching cubes.

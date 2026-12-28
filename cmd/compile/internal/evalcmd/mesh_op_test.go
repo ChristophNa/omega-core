@@ -148,3 +148,26 @@ func TestMesh_WritesAGLBAndReportsItsBodies_Simplex(t *testing.T) {
 	assert.Equal(t, 2, code, rBad)
 	assert.Equal(t, false, rBad["ok"])
 }
+
+// TestMesh_WritesAGLBAndReportsItsBodies with Adaptive Isotropic Certified MDC (certified-mdc).
+func TestMesh_WritesAGLBAndReportsItsBodies_CertifiedMDC(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "parts", "ball.glb")
+	r, code := ask(t, document(t, ball), map[string]any{"op": "mesh", "out": out, "defs": "r = 5.0;", "subdivision": 5, "algorithm": "certified-mdc"})
+	require.Equal(t, 0, code, r)
+	assert.Equal(t, out, r["out"])
+
+	bodies := r["bodies"].([]any)
+	require.Len(t, bodies, 1)
+	body := bodies[0].(map[string]any)
+	assert.Equal(t, "ball", body["name"])
+	assert.Equal(t, 0.0, body["openEdges"])
+	assert.Equal(t, 0.0, body["nonManifoldEdges"])
+	assert.True(t, number(t, body["vertices"]) > 100 && number(t, body["triangles"]) > 100, "%v has a mesh", body)
+	exact := 4.0 / 3 * math.Pi * 125
+	near(t, exact, body["volumeMm3"], 0.02*exact)
+
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.True(t, len(data) > 20, "a file was written")
+	assert.Equal(t, "glTF", string(data[0:4]))
+}

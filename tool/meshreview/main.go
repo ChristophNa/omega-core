@@ -41,6 +41,7 @@ type qualityReport struct {
 	nonManifoldEdges int
 	flippedEdges     int
 	collapsedTris    int
+	isolatedFolds    int
 	crossings        int
 	minEdge          float64
 	minAngleDeg      float64
@@ -51,7 +52,7 @@ type qualityReport struct {
 func main() {
 	outDir := flag.String("out", "tmp/meshreview", "Output directory for .obj meshes")
 	subdivision := flag.Int("subdivision", 6, "Octree subdivision depth")
-	algo := flag.String("algo", "simplex", "Meshing algorithm (simplex, mdc-repair, mdc, marching-cubes)")
+	algo := flag.String("algo", "simplex", "Meshing algorithm (simplex, certified-mdc, mdc-repair, mdc, marching-cubes)")
 	simplifyTol := flag.Float64("simplify-tol", -1, "Simplex simplification tolerance in mm (<0 = auto, 0 = raw undecimated)")
 	bbox := flag.String("bbox", "", "Optional bounding box (e.g. auto or x0,y0,z0,x1,y1,z1)")
 	gslBin := flag.String("gsl", "./bin/gsl", "Path to the compiled gsl binary")
@@ -83,10 +84,10 @@ func main() {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	fmt.Printf("%-28s %8s %7s | %4s %3s %4s %3s %5s | %8s %6s %7s | %10s | %6s | %s\n",
-		"BODY", "TRIS", "VERTS", "HOLE", "NM", "FLIP", "COL", "CROSS",
+	fmt.Printf("%-28s %8s %7s | %4s %3s %4s %3s %4s %5s | %8s %6s %7s | %10s | %6s | %s\n",
+		"BODY", "TRIS", "VERTS", "HOLE", "NM", "FLIP", "COL", "FOLD", "CROSS",
 		"MIN_E", "MIN_A", "MAX_AR", "VOL(mm3)", "TIME", "OBJ")
-	fmt.Println(strings.Repeat("-", 148))
+	fmt.Println(strings.Repeat("-", 153))
 
 	failed := 0
 	for idx, gslPath := range flag.Args() {
@@ -151,13 +152,14 @@ func main() {
 			rep := analyzeMesh(b.tris, nVerts)
 			ok := rep.openEdges == 0 && rep.nonManifoldEdges == 0 &&
 				rep.flippedEdges == 0 && rep.collapsedTris == 0 &&
+				rep.isolatedFolds == 0 &&
 				rep.crossings == 0 && rep.signedVolume > 0
 			if !ok {
 				failed++
 			}
-			fmt.Printf("%-28s %8d %7d | %4d %3d %4d %3d %5d | %8.2e %5.2f° %7.1f | %10.2f | %5.2fs | %s\n",
+			fmt.Printf("%-28s %8d %7d | %4d %3d %4d %3d %4d %5d | %8.2e %5.2f° %7.1f | %10.2f | %5.2fs | %s\n",
 				truncate(outName, 28), rep.tris, rep.verts,
-				rep.openEdges, rep.nonManifoldEdges, rep.flippedEdges, rep.collapsedTris, rep.crossings,
+				rep.openEdges, rep.nonManifoldEdges, rep.flippedEdges, rep.collapsedTris, rep.isolatedFolds, rep.crossings,
 				rep.minEdge, rep.minAngleDeg, rep.maxAspect, rep.signedVolume,
 				elapsed.Seconds(), objPath)
 		}
@@ -407,6 +409,7 @@ func analyzeMesh(tris [][3][3]float32, nVerts int) qualityReport {
 		}
 	}
 
+	rep.isolatedFolds = len(meshcheck.IsolatedFolds(tris, meshcheck.DefaultFoldAngleDeg))
 	rep.crossings = len(meshcheck.Crossings(tris))
 	return rep
 }

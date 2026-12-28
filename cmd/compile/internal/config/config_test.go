@@ -119,7 +119,7 @@ func TestParseFlags_MeshingOptions(t *testing.T) {
 }
 
 func TestParseFlags_AlgoValidation(t *testing.T) {
-	for _, algo := range []string{"mdc-repair", "mdc", "marching-cubes", "simplex"} {
+	for _, algo := range []string{"mdc-repair", "mdc", "marching-cubes", "simplex", "certified-mdc"} {
 		t.Run(algo, func(t *testing.T) {
 			cfg, err := config.ParseFlags([]string{"--algo", algo, "model.gsl"})
 			require.NoError(t, err)
