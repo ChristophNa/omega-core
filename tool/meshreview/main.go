@@ -51,7 +51,7 @@ type qualityReport struct {
 func main() {
 	outDir := flag.String("out", "tmp/meshreview", "Output directory for .obj meshes")
 	subdivision := flag.Int("subdivision", 6, "Octree subdivision depth")
-	algo := flag.String("algo", "simplex", "Meshing algorithm (simplex, mdc-repair, mdc, marching-cubes)")
+	algo := flag.String("algo", "simplex", "Meshing algorithm (simplex, certified-mdc, mdc-repair, mdc, marching-cubes)")
 	simplifyTol := flag.Float64("simplify-tol", -1, "Simplex simplification tolerance in mm (<0 = auto, 0 = raw undecimated)")
 	bbox := flag.String("bbox", "", "Optional bounding box (e.g. auto or x0,y0,z0,x1,y1,z1)")
 	gslBin := flag.String("gsl", "./bin/gsl", "Path to the compiled gsl binary")

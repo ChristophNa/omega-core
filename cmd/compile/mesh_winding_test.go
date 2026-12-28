@@ -70,7 +70,7 @@ func TestRun_STL_EveryMesherFacesOutward(t *testing.T) {
 		{"hollow ball", "@scene(40)\nhollow = max(length(p) - 10, -(length(p) - 6));\nreturn hollow;\n",
 			4.0 / 3 * math.Pi * (1000 - 216)},
 	}
-	for _, algo := range []string{"marching-cubes", "mdc", "simplex"} {
+	for _, algo := range []string{"marching-cubes", "mdc", "simplex", "certified-mdc"} {
 		for _, part := range parts {
 			data := meshedWith(t, algo, part.source)
 			measure := mesh.MeasureClosedSTL

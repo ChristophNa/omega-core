@@ -99,7 +99,7 @@ uint8, 1 where the hit transmits; rgb, 3 float32, the colour tone-mapped in line
 encoding); radiance, 3 float32, before tone mapping, 0 where glass. Where nothing is hit, each is 0. The response's
 "buffers" give each file's view, name, path, format, components and size.
 mesh's "region" defaults to the box the field fills (compile's --bbox auto), "subdivision" to 9 and "algorithm"
-to "simplex" (or "mdc-repair", "mdc", "marching-cubes"); "simplifyTolerance" (optional float in mm, 0 disables
+to "simplex" (or "certified-mdc", "mdc-repair", "mdc", "marching-cubes"); "simplifyTolerance" (optional float in mm, 0 disables
 decimation) configures simplex post-decimation; the response's "region" is the box that was meshed. "coatings" and "relief" mesh each
 surface moved by its materials' coatings and relief, as compile's --coatings and --relief; a region worked out for the
 part is then grown 3 mm, and the normals are the facets' average.
@@ -851,9 +851,9 @@ func meshFile(ctx context.Context, e *eval.Evaluator, code string, req *request)
 		return nil, malformedf("subdivision %d: zero for the default, or more", req.Subdivision)
 	}
 	switch req.Algorithm {
-	case "", "simplex", "mdc-repair", "mdc", "marching-cubes":
+	case "", "simplex", "certified-mdc", "mdc-repair", "mdc", "marching-cubes":
 	default:
-		return nil, malformedf("algorithm %q: simplex, mdc-repair, mdc or marching-cubes", req.Algorithm)
+		return nil, malformedf("algorithm %q: simplex, certified-mdc, mdc-repair, mdc or marching-cubes", req.Algorithm)
 	}
 	if req.SimplifyTolerance != nil {
 		tol := *req.SimplifyTolerance

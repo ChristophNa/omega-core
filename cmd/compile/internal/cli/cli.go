@@ -61,7 +61,7 @@ func PrintUsage(w io.Writer) {
 	fmt.Fprintf(w, "        declared or inferred, when it is bounded; else the @scene box, an edge of\n")
 	fmt.Fprintf(w, "        its size centred on the origin, as the viewer frames it; else auto)\n")
 	fmt.Fprintf(w, "      --algo string\n")
-	fmt.Fprintf(w, "        Meshing algorithm (simplex, mdc-repair, mdc, or marching-cubes) (default \"simplex\")\n")
+	fmt.Fprintf(w, "        Meshing algorithm (simplex, certified-mdc, mdc-repair, mdc, or marching-cubes) (default \"simplex\")\n")
 	fmt.Fprintf(w, "      --simplify-tol float\n")
 	fmt.Fprintf(w, "        Post-meshing QEM decimation tolerance in mm for simplex (default: auto cell-scaled;\n")
 	fmt.Fprintf(w, "        0 disables decimation and outputs the raw simplex mesh)\n")

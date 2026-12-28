@@ -187,7 +187,7 @@ func ParseFlags(args []string) (*Config, error) {
 	// Meshing flags
 	fs.IntVar(&subdivision, "subdivision", 9, "Octree subdivision depth for mesh polygonization")
 	fs.StringVar(&bboxStr, "bbox", "", "Bounding box as minX,minY,minZ,maxX,maxY,maxZ, or auto: the box the field fills (default: the @scene box, or auto without one)")
-	fs.StringVar(&algo, "algo", "simplex", "Meshing algorithm (simplex, mdc-repair, mdc, or marching-cubes)")
+	fs.StringVar(&algo, "algo", "simplex", "Meshing algorithm (simplex, certified-mdc, mdc-repair, mdc, or marching-cubes)")
 	fs.Float64Var(&simplifyTol, "simplify-tol", -1, "Post-meshing QEM decimation tolerance in mm for simplex (default: auto cell-scaled; 0 disables decimation)")
 	fs.BoolVar(&coatings, "coatings", false, "Mesh each surface moved out by its materials' coatings")
 	fs.BoolVar(&relief, "relief", false, "Mesh each surface moved by its materials' relief")
@@ -235,9 +235,9 @@ func ParseFlags(args []string) (*Config, error) {
 
 	algo = strings.ToLower(strings.TrimSpace(algo))
 	switch algo {
-	case "simplex", "mdc-repair", "mdc", "marching-cubes":
+	case "simplex", "certified-mdc", "mdc-repair", "mdc", "marching-cubes":
 	default:
-		return nil, fmt.Errorf("unsupported --algo %q; must be one of simplex, mdc-repair, mdc, marching-cubes", algo)
+		return nil, fmt.Errorf("unsupported --algo %q; must be one of simplex, certified-mdc, mdc-repair, mdc, marching-cubes", algo)
 	}
 
 	hasSimplifyTol := false

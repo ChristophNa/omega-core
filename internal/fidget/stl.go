@@ -16,6 +16,10 @@ const AlgorithmMDCRepair = "mdc-repair"
 // 48-tet marching, unified ON == IN Shewchuk snapping, and crossing-guarded QEM post-decimation).
 const AlgorithmSimplex = "simplex"
 
+// AlgorithmCertifiedMDC is Adaptive Isotropic 2:1 Balanced Manifold Dual Contouring with
+// Ju & Udeshi (2006) cell-contained crossing guarantee and exact-predicate visibility-kernel pullback.
+const AlgorithmCertifiedMDC = "certified-mdc"
+
 // SimplexSimplifyAuto selects the default cell-scaled QEM decimation tolerance
 // (1% of the characteristic octree cell size) for AlgorithmSimplex.
 const SimplexSimplifyAuto = -1.0
@@ -134,6 +138,40 @@ func GenerateSTLWithSimplify(
 		stlBytes, err = MeshStlSimplexWithTolerance(canvasIndex, subdivisionLevel, bbox, simplifyTol, simplexFn)
 		if err != nil {
 			return nil, fmt.Errorf("simplex mesher failed to generate stl: %v", err)
+		}
+	case AlgorithmCertifiedMDC:
+		phaseNames := map[uint32]string{
+			1: "Building certified-mdc octree",
+			2: "Certifying mesh",
+			3: "Writing STL",
+		}
+		phaseStart := gotime.Now()
+		certifiedFn := func(completed, total uint32) {
+			if total != 0 {
+				if progressFn != nil {
+					progressFn(completed, total, "")
+				}
+				return
+			}
+			elapsed := gotime.Since(phaseStart)
+			if name, ok := phaseNames[completed]; ok {
+				if completed > 1 {
+					log.Printf("certified-mdc phase %d done in %s", completed-1, elapsed.Round(gotime.Millisecond))
+				}
+				if progressFn != nil {
+					progressFn(completed, total, fmt.Sprintf("%s...", name))
+				}
+				phaseStart = gotime.Now()
+			} else if completed == 4 {
+				log.Printf("certified-mdc phase 3 done in %s", elapsed.Round(gotime.Millisecond))
+				if progressFn != nil {
+					progressFn(completed, total, "Done")
+				}
+			}
+		}
+		stlBytes, err = MeshStlCertifiedMDC(canvasIndex, subdivisionLevel, bbox, certifiedFn)
+		if err != nil {
+			return nil, fmt.Errorf("certified-mdc mesher failed to generate stl: %v", err)
 		}
 	default:
 		// MDC sends phase signals: (phase, 0) where total=0 means phase indicator.

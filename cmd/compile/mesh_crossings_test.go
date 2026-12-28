@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 
 	"github.com/Gradient-Control-Laboratories/omega-core/cmd/compile/internal/cli"
@@ -419,4 +420,229 @@ func TestRun_STL_SimplexDefaultAndRawOption(t *testing.T) {
 
 	assert.True(t, len(defaultTris)*10 < len(rawTris),
 		"expected >10x triangle reduction from decimation: raw=%d decimated=%d", len(rawTris), len(defaultTris))
+}
+
+func meshedWithAlgo(t *testing.T, algo, path string, args ...string) [][3][3]float32 {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "part.stl")
+	var stdout, stderr bytes.Buffer
+	cmdArgs := append([]string{"-t", "stl", "--algo", algo, "--no-meta", "-o", out}, args...)
+	cmdArgs = append(cmdArgs, path)
+	require.NoError(t, cli.Run(cmdArgs, nil, &stdout, &stderr), "%s (%s): %s", path, algo, stderr.String())
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	return stlTriangles(t, data)
+}
+
+// Issue #16: verify certified-mdc on both minimal proof repros (sliver_rim.gsl
+// at depths 5 & 6 and inner_fillet_pocket.gsl at depth 6), asserting topology,
+// zero exact crossings, sharp-rim fidelity, and smooth step-fillet dihedrals.
+func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
+	type vKey = [3]uint32
+	type eKey struct{ a, b vKey }
+	buildEdgeNormals := func(tris [][3][3]float32) (map[vKey][3]float64, map[eKey][][3]float64) {
+		verts := make(map[vKey][3]float64, len(tris)/2)
+		edges := make(map[eKey][][3]float64, len(tris)*3/2)
+		for _, tri := range tris {
+			ks := [3]vKey{normF32Key(tri[0]), normF32Key(tri[1]), normF32Key(tri[2])}
+			var p [3][3]float64
+			for i := 0; i < 3; i++ {
+				p[i] = [3]float64{float64(tri[i][0]), float64(tri[i][1]), float64(tri[i][2])}
+				verts[ks[i]] = p[i]
+			}
+			u := [3]float64{p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]}
+			v := [3]float64{p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]}
+			n := [3]float64{u[1]*v[2] - u[2]*v[1], u[2]*v[0] - u[0]*v[2], u[0]*v[1] - u[1]*v[0]}
+			l := math.Sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2])
+			if l <= 0 {
+				continue
+			}
+			n = [3]float64{n[0] / l, n[1] / l, n[2] / l}
+			for i := 0; i < 3; i++ {
+				a, b := ks[i], ks[(i+1)%3]
+				if lessKey(b, a) {
+					a, b = b, a
+				}
+				k := eKey{a, b}
+				edges[k] = append(edges[k], n)
+			}
+		}
+		return verts, edges
+	}
+
+	// Repro 1: sliver_rim.gsl at depths 5 and 6
+	sliverPath := filepath.Join("..", "..", "examples", "proof", "sliver_rim.gsl")
+	for _, depth := range []string{"5", "6"} {
+		t.Run("sliver_rim_d"+depth, func(t *testing.T) {
+			tris := meshedWithAlgo(t, "certified-mdc", sliverPath,
+				"--subdivision", depth, "--bbox=2,14,-13,28,40,13")
+			assertCleanSimplexSTL(t, "sliver_rim_d"+depth, tris, 0, 1)
+
+			verts, edges := buildEdgeNormals(tris)
+			var rimDevs []float64
+			for ek, ns := range edges {
+				if len(ns) != 2 {
+					continue
+				}
+				cosD := math.Max(-1, math.Min(1, ns[0][0]*ns[1][0]+ns[0][1]*ns[1][1]+ns[0][2]*ns[1][2]))
+				if math.Acos(cosD)*180/math.Pi < 45.0 {
+					continue
+				}
+				for _, vk := range []vKey{ek.a, ek.b} {
+					p := verts[vk]
+					r := math.Hypot(p[1]-26.4, p[2])
+					dx, dr := p[0]-13.0, r-6.6
+					if math.Abs(dx) < 0.5 && math.Abs(dr) < 0.5 && p[1] > 19.0 && p[1] < 27.0 {
+						rimDevs = append(rimDevs, math.Hypot(dx, dr))
+					}
+				}
+			}
+			require.True(t, len(rimDevs) >= 10, "expected >=10 counterbore rim crease samples, got %d", len(rimDevs))
+			sort.Float64s(rimDevs)
+			med := rimDevs[len(rimDevs)/2]
+			assert.True(t, med < 0.015, "sliver_rim_d%s counterbore rim median deviation %.6f mm >= 0.015 mm", depth, med)
+		})
+	}
+
+	// Repro 2: inner_fillet_pocket.gsl at depth 6
+	t.Run("inner_fillet_pocket_d6", func(t *testing.T) {
+		ifpPath := filepath.Join("..", "..", "examples", "proof", "inner_fillet_pocket.gsl")
+		tris := meshedWithAlgo(t, "certified-mdc", ifpPath,
+			"--subdivision", "6", "--bbox=0,-35,-35,70,35,35")
+		assertCleanSimplexSTL(t, "inner_fillet_pocket_d6", tris, 0, 1)
+
+		verts, edges := buildEdgeNormals(tris)
+		var rimDevs []float64
+		maxFilletDih := 0.0
+		filletGt45 := 0
+		filletEdges := 0
+		for ek, ns := range edges {
+			if len(ns) != 2 {
+				continue
+			}
+			cosD := math.Max(-1, math.Min(1, ns[0][0]*ns[1][0]+ns[0][1]*ns[1][1]+ns[0][2]*ns[1][2]))
+			dih := math.Acos(cosD) * 180 / math.Pi
+			pa, pb := verts[ek.a], verts[ek.b]
+			mid := [3]float64{0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])}
+
+			if dih >= 45.0 {
+				for _, p := range [][3]float64{pa, pb} {
+					dz := math.Abs(math.Abs(p[2]) - 7.0)
+					if dz < 0.4 && p[0] > 34.0 && p[0] < 44.0 {
+						yWall := 9.0 - (p[0]/120.0)*4.0
+						dy := math.Abs(math.Abs(p[1]) - yWall)
+						if dy < 0.4 {
+							rimDevs = append(rimDevs, math.Hypot(dz, dy))
+						}
+					}
+				}
+			}
+			rMid := math.Hypot(mid[0], mid[1])
+			if mid[0] > 20.0 && mid[0] < 34.0 && math.Abs(mid[1]) < 14.0 &&
+				rMid > 28.2 && rMid < 30.8 && math.Abs(mid[2]) > 7.3 && math.Abs(mid[2]) < 9.8 {
+				filletEdges++
+				if dih > maxFilletDih {
+					maxFilletDih = dih
+				}
+				if dih > 45.0 {
+					filletGt45++
+				}
+			}
+		}
+		require.True(t, len(rimDevs) >= 10, "expected >=10 pocket rim samples, got %d", len(rimDevs))
+		sort.Float64s(rimDevs)
+		medRim := rimDevs[len(rimDevs)/2]
+		assert.True(t, medRim < 0.005, "inner_fillet_pocket pocket rim median deviation %.6f mm >= 0.005 mm", medRim)
+		require.True(t, filletEdges >= 10, "expected >=10 step-fillet edges, got %d", filletEdges)
+		assert.True(t, maxFilletDih <= 35.0 && filletGt45 == 0,
+			"inner_fillet_pocket step-fillet max dihedral %.2f° (edges >45°: %d)", maxFilletDih, filletGt45)
+	})
+}
+
+// Issue #16: verify certified-mdc across all 19 benchmark/torture shapes
+// (watertight, 2-manifold, 0 collapsed, 0 exact crossings, accurate volume).
+func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
+	wedgeVol := func(angleDeg, cutX float64) float64 {
+		halfRad := 0.5 * angleDeg * math.Pi / 180.0
+		lFull := 12.0
+		lCut := 0.0
+		if cutX > -6.0 {
+			lCut = 6.0 - cutX
+		}
+		return (lFull*lFull - lCut*lCut) * math.Tan(halfRad) * 10.0
+	}
+
+	singleCases := []struct {
+		name    string
+		file    string
+		depth   string
+		bbox    string
+		wantVol float64
+		relTol  float64
+	}{
+		{"cylinder_rim_touch", "cylinder_rim_touch.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 25.0 * 6.0, 0.01},
+		{"cylinder_rim_pleat", "cylinder_rim_pleat.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 5.3 * 5.3 * 6.2, 0.01},
+		{"bolt_seat", "bolt_seat.gsl", "6", "-41.36328125,-45.778125,-14.0546875,145.36328125,45.778125,14.0546875", 61220.0, 0.02},
+		{"cube_tilted", "cube_tilted.gsl", "5", "-20,-20,-20,20,20,20", 8000.0, 0.002},
+		{"cube_untilted_205", "cube_untilted_205.gsl", "5", "-16,-16,-16,16,16,16", 20.5 * 20.5 * 20.5, 0.001},
+		{"wedge60", "wedge60.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(60, -10), 0.005},
+		{"wedge30", "wedge30.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(30, -10), 0.005},
+		{"wedge10", "wedge10.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, -10), 0.02},
+		{"wedge10cut", "wedge10cut.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, 3.0), 0.01},
+		{"wedge05", "wedge05.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(5, -10), 0.035},
+		{"plate05", "plate05.gsl", "5", "-16,-16,-16,16,16,16", 128.0, 0.05},
+		{"slot05", "slot05.gsl", "5", "-16,-16,-16,16,16,16", 4016.0, 0.01},
+		{"needle02", "needle02.gsl", "5", "-16,-16,-16,16,16,16", math.Pi * 0.10 * 0.10 * 16.0, 0.15},
+		{"graze_plane_d5", "graze_plane.gsl", "5", "-16,-16,-16,16,16,16", 1152.0, 0.002},
+		{"graze_plane_d7", "graze_plane.gsl", "7", "-16,-16,-16,16,16,16", 1152.0, 0.002},
+		{"octahedron", "octahedron.gsl", "5", "-16,-16,-16,16,16,16", 4.0 / 3.0 * 1000.0, 0.01},
+		{"cross_ribs", "cross_ribs.gsl", "5", "-16,-16,-16,16,16,16", 189.0, 0.06},
+		{"sphere_tangent", "sphere_tangent.gsl", "5", "-16,-16,-16,16,16,16", 4.0/3.0*math.Pi*125.0 + 1024.0, 0.01},
+	}
+
+	for _, c := range singleCases {
+		t.Run(c.name, func(t *testing.T) {
+			tris := meshedWithAlgo(t, "certified-mdc", filepath.Join("testdata", "mesh", c.file),
+				"--subdivision", c.depth, "--bbox="+c.bbox)
+			assertCleanSimplexSTL(t, "certified-mdc/"+c.name, tris, c.wantVol, c.relTol)
+		})
+	}
+
+	// 19th shape: examples/mechanical/conrod.gsl (both rod and cap at depth 7)
+	t.Run("conrod_d7", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "conrod.zip")
+		var stdout, stderr bytes.Buffer
+		conrodPath := filepath.Join("..", "..", "examples", "mechanical", "conrod.gsl")
+		require.NoError(t, cli.Run([]string{
+			"-t", "stl", "--algo", "certified-mdc", "--subdivision", "7",
+			"--no-meta", "-o", out, conrodPath,
+		}, nil, &stdout, &stderr), stderr.String())
+
+		zr, err := zip.OpenReader(out)
+		require.NoError(t, err)
+		defer zr.Close()
+
+		wantBodies := map[string]struct {
+			vol    float64
+			relTol float64
+		}{
+			"rod.stl": {vol: 41161.8, relTol: 0.02},
+			"cap.stl": {vol: 14914.9, relTol: 0.02},
+		}
+		seen := map[string]bool{}
+		for _, f := range zr.File {
+			spec, ok := wantBodies[f.Name]
+			require.True(t, ok, "unexpected zip entry %q", f.Name)
+			seen[f.Name] = true
+			rc, openErr := f.Open()
+			require.NoError(t, openErr)
+			data, readErr := io.ReadAll(rc)
+			require.NoError(t, rc.Close())
+			require.NoError(t, readErr)
+
+			tris := stlTriangles(t, data)
+			assertCleanSimplexSTL(t, "certified-mdc/"+f.Name, tris, spec.vol, spec.relTol)
+		}
+		assert.Equal(t, len(wantBodies), len(seen), "expected both rod.stl and cap.stl in conrod.zip")
+	})
 }
