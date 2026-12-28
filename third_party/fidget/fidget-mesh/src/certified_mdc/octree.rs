@@ -127,6 +127,8 @@ pub(crate) struct IsotropicTransform {
     pub(crate) half_extent: f64,
     /// `true` iff `det(linear_f64) < 0` (orientation-reversing transform).
     pub(crate) reflected: bool,
+    /// `true` iff the 3×3 linear part is axis-aligned (diagonal).
+    pub(crate) axis_aligned: bool,
 }
 
 impl IsotropicTransform {
@@ -174,12 +176,20 @@ impl IsotropicTransform {
         let linear_f64 = Matrix3::from_columns(&[n0, n1, n2]);
         let det = linear_f64.determinant();
         let reflected = det < 0.0;
+        let off_diag_tol = 1e-12 * max_s;
+        let axis_aligned = linear_f64[(0, 1)].abs() <= off_diag_tol
+            && linear_f64[(0, 2)].abs() <= off_diag_tol
+            && linear_f64[(1, 0)].abs() <= off_diag_tol
+            && linear_f64[(1, 2)].abs() <= off_diag_tol
+            && linear_f64[(2, 0)].abs() <= off_diag_tol
+            && linear_f64[(2, 1)].abs() <= off_diag_tol;
 
         Self {
             mat_f32: iso_f32,
             mat_f64: iso_f64,
             half_extent: max_s,
             reflected,
+            axis_aligned,
         }
     }
 
@@ -229,6 +239,34 @@ impl IsotropicTransform {
             (coord[2] as f64 + local[2]) * inv,
         ];
         self.norm_to_world(u)
+    }
+
+    /// Maps a cell's `(depth, coord)` and local `[0, 1]^3` offset to quantized
+    /// `f32` world coordinates.
+    ///
+    /// For axis-aligned cells, guarantees the quantized `f32` coordinate lies
+    /// strictly inside `(lo_f32, hi_f32)` on all 3 axes whenever representable.
+    /// For rotated transforms, quantizes directly from the strictly interior
+    /// cell-local point without invalid component-wise world-axis clamping.
+    #[inline]
+    pub(crate) fn cell_local_to_world_f32(
+        &self,
+        depth: u8,
+        coord: [u32; 3],
+        local: [f64; 3],
+    ) -> [f32; 3] {
+        let w = self.cell_local_to_world(depth, coord, local);
+        if self.axis_aligned {
+            let cell_lo = self.cell_local_to_world(depth, coord, [0.0; 3]);
+            let cell_hi = self.cell_local_to_world(depth, coord, [1.0; 3]);
+            ensure_strictly_between_f32(w, cell_lo, cell_hi)
+        } else {
+            crate::predicates::normalize_zero_f32([
+                w[0] as f32,
+                w[1] as f32,
+                w[2] as f32,
+            ])
+        }
     }
 
     /// Maps a cell's `(depth, coord)` to canonical `[-1, 1]^3` intervals.
@@ -363,8 +401,6 @@ pub(crate) struct AdaptiveOctree {
     pub(crate) nodes: Vec<OctreeNode>,
     /// Cached corner sign (`true` = inside, `f < 0.0`) by global `CornerKey`.
     pub(crate) corners: HashMap<CornerKey, bool>,
-    /// Cached corner raw scalar value `f(p)` by global `CornerKey`.
-    pub(crate) corner_vals: HashMap<CornerKey, f32>,
     /// Cached edge crossings by canonical `EdgeKey`.
     pub(crate) edges: HashMap<EdgeKey, EdgeCrossing>,
     /// Cached saddle-face center signs (`true` = inside) by `FaceCenterKey`.
@@ -581,7 +617,10 @@ impl AdaptiveOctree {
         // Reserve extra levels above d_max for sub-cell hidden-surface
         // detection (e.g., 0.2 mm needle at depth 5).
         let d_sub_limit = (d_max.saturating_add(2)).min(19);
-        let d_grid = d_sub_limit.min(20);
+        // Strictly greater than d_sub_limit so saddle-face center keys at
+        // depth == d_sub_limit never underflow `(d_grid - depth - 1)`.
+        // Since d_sub_limit <= 19, d_grid <= 20 and `1 << 20` fits in 21 bits.
+        let d_grid = d_sub_limit + 1;
 
         let transform = IsotropicTransform::from_world_to_model(world_to_model);
 
@@ -603,7 +642,6 @@ impl AdaptiveOctree {
             qef_refine_threshold,
             nodes: Vec::new(),
             corners: HashMap::new(),
-            corner_vals: HashMap::new(),
             edges: HashMap::new(),
             face_centers: HashMap::new(),
         };
@@ -950,7 +988,6 @@ impl AdaptiveOctree {
             let vals = feval.eval_floats(&xs, &ys, &zs);
             for (&k, &v) in chunk.iter().zip(vals.iter()) {
                 self.corners.insert(k, v < 0.0);
-                self.corner_vals.insert(k, v);
             }
         }
     }
@@ -1069,7 +1106,19 @@ impl AdaptiveOctree {
             let w0 = self.transform.norm_to_world(p0s[i]);
             let w1 = self.transform.norm_to_world(p1s[i]);
             let w = self.transform.norm_to_world(u);
-            let wf = ensure_strictly_between_f32(w, w0, w1);
+            let wf = if self.transform.axis_aligned {
+                ensure_strictly_between_f32(w, w0, w1)
+            } else {
+                ensure_edge_distinct_from_endpoints_f32(
+                    &self.transform,
+                    p0s[i],
+                    p1s[i],
+                    t,
+                    w,
+                    w0,
+                    w1,
+                )
+            };
             world_pts_f32.push(wf);
         }
 
@@ -1314,11 +1363,6 @@ impl AdaptiveOctree {
         let mut max_rms_residual = 0.0f64;
         let mut any_extrapolated_far = false;
 
-        let cell_w_lo =
-            self.transform.cell_local_to_world(depth, coord, [0.0; 3]);
-        let cell_w_hi =
-            self.transform.cell_local_to_world(depth, coord, [1.0; 3]);
-
         for start_e in 0..12u8 {
             if next_edge[start_e as usize] == u8::MAX
                 || visited[start_e as usize]
@@ -1347,10 +1391,8 @@ impl AdaptiveOctree {
                 qef.add_plane(local_p, ec.normal);
             }
             let sol = qef.solve(self.qef_eps);
-            let world_pos =
-                self.transform.cell_local_to_world(depth, coord, sol.pos);
             let world_pos_f32 =
-                ensure_strictly_inside_cell_f32(world_pos, cell_w_lo, cell_w_hi);
+                self.transform.cell_local_to_world_f32(depth, coord, sol.pos);
 
             max_rms_residual = max_rms_residual.max(sol.rms_residual);
             any_extrapolated_far |= sol.extrapolated_far;
@@ -1364,7 +1406,7 @@ impl AdaptiveOctree {
 
         // Ensure multi-sheet vertices inside the same cell have distinct f32 keys.
         if sheets.len() > 1 {
-            ensure_distinct_sheet_f32(&mut sheets, cell_w_lo, cell_w_hi);
+            ensure_distinct_sheet_f32(&self.transform, depth, coord, &mut sheets);
         }
 
         LeafData {
@@ -1387,18 +1429,24 @@ impl AdaptiveOctree {
         d_sub_limit: u8,
         cancel: &CancelToken,
     ) -> Option<()> {
-        let mut queue = initial_leaves;
+        // Track `(node_id, from_same_sign)` so sub-cell curvature refinement
+        // above `d_max` runs strictly on leaves discovered from same-sign
+        // hidden-surface subdivision (never exceeding `d_max` on ordinary
+        // surface leaves).
+        let mut queue: Vec<(usize, bool)> =
+            initial_leaves.into_iter().map(|id| (id, false)).collect();
         while !queue.is_empty() {
             if cancel.is_cancelled() {
                 return None;
             }
-            self.populate_leaves(feval, &queue);
+            let ids: Vec<usize> = queue.iter().map(|&(id, _)| id).collect();
+            self.populate_leaves(feval, &ids);
 
-            let mut to_subdivide: Vec<usize> = Vec::new();
+            let mut to_subdivide: Vec<(usize, bool)> = Vec::new();
             let mut same_sign_candidates: Vec<(usize, bool)> = Vec::new();
             let mut subcell_curve_candidates: Vec<usize> = Vec::new();
 
-            for &id in &queue {
+            for &(id, from_same_sign) in &queue {
                 let depth = self.nodes[id].depth;
                 match &self.nodes[id].kind {
                     NodeKind::Leaf(leaf) => {
@@ -1410,13 +1458,13 @@ impl AdaptiveOctree {
                                 || (leaf.any_extrapolated_far
                                     && leaf.max_rms_residual > 0.015);
                             if needs_refine {
-                                to_subdivide.push(id);
+                                to_subdivide.push((id, from_same_sign));
                             }
-                        } else if depth < d_sub_limit {
+                        } else if from_same_sign && depth < d_sub_limit {
                             // Newly discovered sub-cell curved features (e.g.,
                             // a 0.2 mm needle first hit at d_max + 1) may have
                             // only 1 corner inside, giving a circumscribed
-                            // square with |f(p_qef)| >> 0.15 * cell_h.
+                            // square whose QEF vertex sits far off f(x) = 0.
                             subcell_curve_candidates.push(id);
                         }
                     }
@@ -1438,10 +1486,14 @@ impl AdaptiveOctree {
                 }
             }
 
-            // Refine newly discovered sub-cell features only when their QEF
-            // vertex sits far off f(x) = 0 (sub-cell curvature, not sharp CAD
-            // corners where f(p_qef) == 0).
+            // Refine newly discovered sub-cell features only when any sheet's
+            // QEF vertex sits far off f(x) = 0 in gradient-normalized units
+            // (`|f(p)| / |∇_canon f(p)| > 0.15 * canon_cell_h`), which is
+            // invariant to field scaling and skips sharp CAD corners where
+            // f(p_qef) == 0.
             if !subcell_curve_candidates.is_empty() {
+                let mut sample_leaf_idx =
+                    Vec::with_capacity(subcell_curve_candidates.len());
                 let mut xs = Vec::with_capacity(subcell_curve_candidates.len());
                 let mut ys = Vec::with_capacity(subcell_curve_candidates.len());
                 let mut zs = Vec::with_capacity(subcell_curve_candidates.len());
@@ -1452,18 +1504,28 @@ impl AdaptiveOctree {
                         unreachable!()
                     };
                     let inv = 2.0 / ((1u64 << depth) as f64);
-                    let lp = leaf.sheets[0].local_pos;
-                    xs.push((-1.0 + (coord[0] as f64 + lp[0]) * inv) as f32);
-                    ys.push((-1.0 + (coord[1] as f64 + lp[1]) * inv) as f32);
-                    zs.push((-1.0 + (coord[2] as f64 + lp[2]) * inv) as f32);
+                    for sheet in &leaf.sheets {
+                        let lp = sheet.local_pos;
+                        sample_leaf_idx.push(id);
+                        xs.push((-1.0 + (coord[0] as f64 + lp[0]) * inv) as f32);
+                        ys.push((-1.0 + (coord[1] as f64 + lp[1]) * inv) as f32);
+                        zs.push((-1.0 + (coord[2] as f64 + lp[2]) * inv) as f32);
+                    }
                 }
-                let vals = feval.eval_floats(&xs, &ys, &zs);
-                for (&id, &v) in subcell_curve_candidates.iter().zip(vals.iter())
-                {
-                    let cell_h =
-                        self.transform.cell_size(self.nodes[id].depth) as f32;
-                    if v.abs() > 0.15 * cell_h {
-                        to_subdivide.push(id);
+                let grads = feval.eval_grads(&xs, &ys, &zs);
+                let mut flagged_curve = HashSet::new();
+                for (&id, &g) in sample_leaf_idx.iter().zip(grads.iter()) {
+                    let gn =
+                        (g.dx * g.dx + g.dy * g.dy + g.dz * g.dz).sqrt();
+                    let canon_h =
+                        2.0 / ((1u64 << self.nodes[id].depth) as f32);
+                    if gn > 1e-12
+                        && gn.is_finite()
+                        && g.v.is_finite()
+                        && g.v.abs() > 0.15 * canon_h * gn
+                        && flagged_curve.insert(id)
+                    {
+                        to_subdivide.push((id, true));
                     }
                 }
             }
@@ -1515,7 +1577,7 @@ impl AdaptiveOctree {
                     let near_zero = depth < self.d_max
                         && slice[0].abs() < 0.6 * cell_h;
                     if has_opposite || near_zero {
-                        to_subdivide.push(id);
+                        to_subdivide.push((id, true));
                     }
                 }
             }
@@ -1523,9 +1585,15 @@ impl AdaptiveOctree {
             if to_subdivide.is_empty() {
                 break;
             }
-            let mut next_queue = Vec::with_capacity(to_subdivide.len() * 8);
-            for id in to_subdivide {
-                self.subdivide_node(id, feval, &mut next_queue);
+            let mut next_queue: Vec<(usize, bool)> =
+                Vec::with_capacity(to_subdivide.len() * 8);
+            let mut scratch = Vec::with_capacity(8);
+            for (id, child_from_same_sign) in to_subdivide {
+                scratch.clear();
+                self.subdivide_node(id, feval, &mut scratch);
+                for &cid in &scratch {
+                    next_queue.push((cid, child_from_same_sign));
+                }
             }
             queue = next_queue;
         }
@@ -2127,44 +2195,99 @@ pub(crate) fn ensure_strictly_between_f32(
     out
 }
 
-/// Quantizes an interior cell vertex `w` to `f32`, guaranteeing it lies
-/// strictly inside `(lo_f32, hi_f32)` on all 3 axes whenever representable.
-pub(crate) fn ensure_strictly_inside_cell_f32(
+/// Quantizes a rotated edge crossing `w` to `f32`, pulling `t` slightly toward
+/// `0.5` along the edge segment only if it rounded onto either endpoint's `f32`
+/// bit key.
+fn ensure_edge_distinct_from_endpoints_f32(
+    transform: &IsotropicTransform,
+    p0: [f64; 3],
+    p1: [f64; 3],
+    t: f64,
     w: [f64; 3],
-    cell_lo: [f64; 3],
-    cell_hi: [f64; 3],
+    w0: [f64; 3],
+    w1: [f64; 3],
 ) -> [f32; 3] {
-    ensure_strictly_between_f32(w, cell_lo, cell_hi)
+    use crate::predicates::{norm_f32_key, normalize_zero_f32};
+    let k0 = norm_f32_key([w0[0] as f32, w0[1] as f32, w0[2] as f32]);
+    let k1 = norm_f32_key([w1[0] as f32, w1[1] as f32, w1[2] as f32]);
+    let mut wf = normalize_zero_f32([w[0] as f32, w[1] as f32, w[2] as f32]);
+    let mut cur_t = t;
+    for _ in 0..8 {
+        let kf = norm_f32_key(wf);
+        if kf != k0 && kf != k1 {
+            return wf;
+        }
+        cur_t = 0.5 * (cur_t + 0.5);
+        let u = [
+            p0[0] + cur_t * (p1[0] - p0[0]),
+            p0[1] + cur_t * (p1[1] - p0[1]),
+            p0[2] + cur_t * (p1[2] - p0[2]),
+        ];
+        let wn = transform.norm_to_world(u);
+        wf = normalize_zero_f32([wn[0] as f32, wn[1] as f32, wn[2] as f32]);
+    }
+    wf
 }
 
 /// Ensures multiple sheets inside one cell never quantize to identical `f32`
 /// coordinates (which would weld them into a pinched vertex on STL export).
+///
+/// Works for both axis-aligned and arbitrarily rotated transforms by nudging
+/// strictly in cell-local `[0, 1]^3` coordinates when the transform is rotated.
 pub(crate) fn ensure_distinct_sheet_f32(
+    transform: &IsotropicTransform,
+    depth: u8,
+    coord: [u32; 3],
     sheets: &mut [SheetComponent],
-    cell_lo: [f64; 3],
-    cell_hi: [f64; 3],
 ) {
     use crate::predicates::norm_f32_key;
-    for i in 1..sheets.len() {
-        let mut attempts = 0;
-        while attempts < 8
-            && sheets[..i]
-                .iter()
-                .any(|s| norm_f32_key(s.world_pos_f32) == norm_f32_key(sheets[i].world_pos_f32))
-        {
-            let axis = (i + attempts) % 3;
-            let a = (cell_lo[axis] as f32).min(cell_hi[axis] as f32);
-            let b = (cell_lo[axis] as f32).max(cell_hi[axis] as f32);
-            let cur = sheets[i].world_pos_f32[axis];
-            let cand = if cur.next_up() < b {
-                cur.next_up()
-            } else if cur.next_down() > a {
-                cur.next_down()
-            } else {
-                cur
-            };
-            sheets[i].world_pos_f32[axis] = if cand == 0.0 { 0.0 } else { cand };
-            attempts += 1;
+    if transform.axis_aligned {
+        let cell_lo = transform.cell_local_to_world(depth, coord, [0.0; 3]);
+        let cell_hi = transform.cell_local_to_world(depth, coord, [1.0; 3]);
+        for i in 1..sheets.len() {
+            let mut attempts = 0;
+            while attempts < 8
+                && sheets[..i].iter().any(|s| {
+                    norm_f32_key(s.world_pos_f32)
+                        == norm_f32_key(sheets[i].world_pos_f32)
+                })
+            {
+                let axis = (i + attempts) % 3;
+                let a = (cell_lo[axis] as f32).min(cell_hi[axis] as f32);
+                let b = (cell_lo[axis] as f32).max(cell_hi[axis] as f32);
+                let cur = sheets[i].world_pos_f32[axis];
+                let cand = if cur.next_up() < b {
+                    cur.next_up()
+                } else if cur.next_down() > a {
+                    cur.next_down()
+                } else {
+                    cur
+                };
+                sheets[i].world_pos_f32[axis] =
+                    if cand == 0.0 { 0.0 } else { cand };
+                attempts += 1;
+            }
+        }
+    } else {
+        for i in 1..sheets.len() {
+            let mut attempts = 0;
+            let mut step = 1e-4f64;
+            while attempts < 8
+                && sheets[..i].iter().any(|s| {
+                    norm_f32_key(s.world_pos_f32)
+                        == norm_f32_key(sheets[i].world_pos_f32)
+                })
+            {
+                let axis = (i + attempts) % 3;
+                let mut lp = sheets[i].local_pos;
+                let dir = if lp[axis] <= 0.5 { 1.0 } else { -1.0 };
+                lp[axis] = (lp[axis] + dir * step).clamp(1e-4, 1.0 - 1e-4);
+                sheets[i].local_pos = lp;
+                sheets[i].world_pos_f32 =
+                    transform.cell_local_to_world_f32(depth, coord, lp);
+                step *= 2.0;
+                attempts += 1;
+            }
         }
     }
 }

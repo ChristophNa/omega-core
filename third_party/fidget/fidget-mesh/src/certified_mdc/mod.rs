@@ -360,7 +360,6 @@ pub fn verify_all_256_cube_configs() -> usize {
                     qef_refine_threshold: DEFAULT_QEF_REFINE_THRESHOLD,
                     nodes: Vec::new(),
                     corners: Default::default(),
-                    corner_vals: Default::default(),
                     edges: Default::default(),
                     face_centers: Default::default(),
                 };
@@ -407,8 +406,6 @@ pub fn verify_all_256_cube_configs() -> usize {
                 let mut visited = [false; 12];
                 let mut edge_to_sheet = [u8::MAX; 12];
                 let mut sheets = ArrayVec::new();
-                let cell_lo = tree.transform.cell_local_to_world(1, [0, 0, 0], [0.0; 3]);
-                let cell_hi = tree.transform.cell_local_to_world(1, [0, 0, 0], [1.0; 3]);
                 for se in 0..12u8 {
                     if next_edge[se as usize] == u8::MAX || visited[se as usize] {
                         continue;
@@ -423,8 +420,11 @@ pub fn verify_all_256_cube_configs() -> usize {
                         cur = next_edge[cur as usize];
                     }
                     let adv_local = [0.001, 0.001, 0.001];
-                    let wp = tree.transform.cell_local_to_world(1, [0, 0, 0], adv_local);
-                    let wf = octree::ensure_strictly_inside_cell_f32(wp, cell_lo, cell_hi);
+                    let wf = tree.transform.cell_local_to_world_f32(
+                        1,
+                        [0, 0, 0],
+                        adv_local,
+                    );
                     sheets.push(octree::SheetComponent {
                         loop_edges,
                         local_pos: adv_local,

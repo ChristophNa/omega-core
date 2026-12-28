@@ -25,8 +25,7 @@
 
 use super::octree::{
     AdaptiveOctree, EdgeKey, FACE_CORNERS_CCW, FaceCenterKey, LeafData,
-    NodeKind, corners_to_local_edge, ensure_strictly_inside_cell_f32,
-    local_edge_corners, local_edge_point,
+    NodeKind, corners_to_local_edge, local_edge_corners, local_edge_point,
 };
 use crate::{
     Mesh,
@@ -158,12 +157,9 @@ pub(crate) fn solve_cell_visibility_vertices(
     leaf: &LeafData,
 ) -> ArrayVec<[f32; 3], 4> {
     let k = leaf.sheets.len();
-    let cell_lo = octree.transform.cell_local_to_world(depth, coord, [0.0; 3]);
-    let cell_hi = octree.transform.cell_local_to_world(depth, coord, [1.0; 3]);
 
     let local_to_f32 = |local: [f64; 3]| -> [f32; 3] {
-        let w = octree.transform.cell_local_to_world(depth, coord, local);
-        ensure_strictly_inside_cell_f32(w, cell_lo, cell_hi)
+        octree.transform.cell_local_to_world_f32(depth, coord, local)
     };
 
     // Gather boundary loop f32 coordinates and local [0, 1]^3 coordinates.

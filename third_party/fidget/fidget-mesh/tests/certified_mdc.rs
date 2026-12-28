@@ -812,3 +812,154 @@ fn anisotropic_reflected_cancel_and_determinism() {
     assert_eq!(m_st.triangles.len(), m_mt.triangles.len());
     assert_eq!(m_st.vertices.len(), m_mt.vertices.len());
 }
+
+#[test]
+fn saddle_face_at_d_sub_limit_does_not_underflow() {
+    // On [-8, 8]^3 with depth = 3, max_extra_depth = 0:
+    //   d_max = 3 (cell = 2.0), depth 4 (cell = 1.0), d_sub_limit = 5 (cell = 0.5).
+    // Three radius-0.22 spheres at (1, 1, 1), (0.5, 0.5, 0.5), and (1, 1, 0.5):
+    // - At depth 3, [0, 2]^3 has all 8 corners outside, center (1, 1, 1) inside
+    //   -> subdivides to depth 4 with from_same_sign = true.
+    // - At depth 4, [0, 1]^3 has |f(p_qef)| / |grad f| > 0.15 * cell_h
+    //   -> subdivides to depth 5 == d_sub_limit.
+    // - At depth 5 == d_sub_limit, cell [0.5, 1.0]^3 has opposite inside
+    //   corners (0.5, 0.5, 0.5) and (1.0, 1.0, 0.5) on face z = 0.5, forming
+    //   an exact saddle face at depth == d_sub_limit.
+    let sphere_at = |cx: f32, cy: f32, cz: f32, r: f32| {
+        ((Tree::x() - cx).square()
+            + (Tree::y() - cy).square()
+            + (Tree::z() - cz).square())
+            .sqrt()
+            - r
+    };
+    let field = sphere_at(1.0, 1.0, 1.0, 0.22)
+        .min(sphere_at(0.5, 0.5, 0.5, 0.22))
+        .min(sphere_at(1.0, 1.0, 0.5, 0.22));
+    let shape = VmShape::from(field);
+    let bound = shape.try_into().unwrap();
+    let settings = CertifiedMdcSettings {
+        depth: 3,
+        max_extra_depth: 0,
+        world_to_model: bbox_matrix([-8.0; 3], [8.0; 3]),
+        ..Default::default()
+    };
+    let (mesh, stats) =
+        mesh_certified_mdc_with_stats(&bound, &settings).expect("not cancelled");
+    assert_eq!(stats.remaining_crossings, 0);
+    assert_eq!(stats.remaining_collapsed, 0);
+    assert!(
+        stats.split_cells > 0,
+        "expected saddle cells at d_sub_limit to trigger Stage 2 splitting"
+    );
+    assert_clean("saddle_at_d_sub_limit", &mesh, 0.0, 1.0);
+}
+
+#[test]
+fn rotated_world_to_model_preserves_cell_containment_and_volume() {
+    // 30-degree Z-rotation around the bbox center (and a general 3D rotation).
+    let make_rotated = |min: [f32; 3], max: [f32; 3], rx: f32, ry: f32, rz: f32| {
+        let base = bbox_matrix(min, max);
+        let rot = Matrix4::from_euler_angles(rx, ry, rz);
+        let mut out = Matrix4::identity();
+        // Rotate the 3x3 linear basis while preserving the bbox center.
+        let lin = base.fixed_view::<3, 3>(0, 0) * rot.fixed_view::<3, 3>(0, 0);
+        out.fixed_view_mut::<3, 3>(0, 0).copy_from(&lin);
+        out[(0, 3)] = base[(0, 3)];
+        out[(1, 3)] = base[(1, 3)];
+        out[(2, 3)] = base[(2, 3)];
+        out
+    };
+
+    // 1. Axis-aligned cube under 30° Z-rotation.
+    let cube = Tree::x()
+        .abs()
+        .max(Tree::y().abs())
+        .max(Tree::z().abs())
+        - 5.0;
+    let cube_shape = VmShape::from(cube);
+    let cube_bound = cube_shape.try_into().unwrap();
+    let rot_z30 = make_rotated(
+        [-10.0; 3],
+        [10.0; 3],
+        0.0,
+        0.0,
+        30.0_f32.to_radians(),
+    );
+    let m_cube = mesh_certified_mdc(
+        &cube_bound,
+        &CertifiedMdcSettings {
+            depth: 5,
+            world_to_model: rot_z30,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_clean("rotated_z30_cube", &m_cube, 1000.0, 0.005);
+
+    // 2. sliver_rim under general 3D rotation (exercises Stage 2 Ju & Udeshi
+    //    cell-contained splitting and visibility-kernel pullback under rotation).
+    let sr_shape = VmShape::from(sliver_rim_tree());
+    let sr_bound = sr_shape.try_into().unwrap();
+    let rot_3d = make_rotated(
+        [-6.0, 6.0, -21.0],
+        [36.0, 48.0, 21.0],
+        0.35,
+        -0.42,
+        30.0_f32.to_radians(),
+    );
+    let (m_sr, stats) = mesh_certified_mdc_with_stats(
+        &sr_bound,
+        &CertifiedMdcSettings {
+            depth: 5,
+            world_to_model: rot_3d,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stats.remaining_crossings, 0);
+    assert_eq!(stats.remaining_collapsed, 0);
+    assert_clean("rotated_3d_sliver_rim", &m_sr, 4276.8, 0.01);
+}
+
+#[test]
+fn non_unit_gradient_field_respects_d_max_cap() {
+    // Non-unit-gradient field: 100 * (x^2 + y^2 + z^2 - 25) has |grad f| = 1000
+    // on the sphere surface. Sub-cell curvature refinement must NOT trigger on
+    // regular surface leaves at d_max.
+    let unit_sphere =
+        (Tree::x().square() + Tree::y().square() + Tree::z().square()).sqrt()
+            - 5.0;
+    let scaled_quad_sphere = (Tree::x().square()
+        + Tree::y().square()
+        + Tree::z().square()
+        - 25.0)
+        * 100.0;
+
+    let run = |t: Tree| {
+        let shape = VmShape::from(t);
+        let bound = shape.try_into().unwrap();
+        mesh_certified_mdc_with_stats(
+            &bound,
+            &CertifiedMdcSettings {
+                depth: 4,
+                max_extra_depth: 1,
+                world_to_model: bbox_matrix([-8.0; 3], [8.0; 3]),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+
+    let (m_unit, s_unit) = run(unit_sphere);
+    let (m_quad, s_quad) = run(scaled_quad_sphere);
+    let want_vol = 4.0 / 3.0 * std::f64::consts::PI * 125.0;
+    assert_clean("unit_sphere", &m_unit, want_vol, 0.02);
+    assert_clean("scaled_quad_sphere", &m_quad, want_vol, 0.02);
+    // Surface leaf count must stay comparable (no runaway refinement to d_max+2).
+    assert!(
+        s_quad.surface_leaves <= s_unit.surface_leaves * 2,
+        "non-unit-gradient field over-refined past d_max: quad={} vs unit={}",
+        s_quad.surface_leaves,
+        s_unit.surface_leaves
+    );
+}
