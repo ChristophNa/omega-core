@@ -1469,6 +1469,18 @@ fn clipped_bbox_multi_sheet_r5_fallback_no_panic() {
     // - Tilted thin acute wedge + saddle spheres near x = 6, y = 6..8, z = 6..8
     //   create sheet 0 entering through face x = 6 and trigger Stage 2
     //   splitting & fold/inversion optimization across face x = 6.
+    // On [-10, 6]^3 at depth 3 (max_extra_depth = 0, cell size = 2.0):
+    // - Outer bbox corner leaf C_corner = [4, 6]^3 (coord [7, 7, 7]) has TWO
+    //   disjoint sheets:
+    //     * sheet 0 at interior corner (4, 4, 4) from `acute_fin`
+    //     * sheet 1 at outer bbox corner (6, 6, 6) from `corner_sheet` (all 3
+    //       of its edges lie on the outer bbox faces x=6, y=6, z=6 so
+    //       `all_valid == false` and `(C_corner, 1)` is absent from `sheet_vid`).
+    // - Interior neighbor C_in = [2, 4] x [4, 6] x [4, 6] (coord [6, 7, 7]) is
+    //   pre-flagged via a saddle face on x = 2 while C_corner stays unflagged,
+    //   and its 5° acute fin triggers a demand 2D face split (`split_faces_2d`)
+    //   on shared face x = 4, driving `optimize_flagged_cells_for_folds` to
+    //   inspect C_corner's sheets and exercise the `None` R5 fallback.
     let sphere_at = |cx: f32, cy: f32, cz: f32, r: f32| {
         ((Tree::x() - cx).square()
             + (Tree::y() - cy).square()
@@ -1476,29 +1488,35 @@ fn clipped_bbox_multi_sheet_r5_fallback_no_panic() {
             .sqrt()
             - r
     };
+    let corner_sheet = sphere_at(6.0, 6.0, 6.0, 0.4);
+    let yr = Tree::constant(10.0) - Tree::y();
+    let zr = Tree::constant(10.0) - Tree::z();
+    let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+    let u = (yr.clone() + zr.clone() - 15.8) * inv_sqrt2;
+    let w = (yr.clone() - zr.clone()) * inv_sqrt2;
     let half = 0.5 * 5.0_f64.to_radians();
     let s = half.sin() as f32;
     let c = half.cos() as f32;
-    let wedge_in = ((Tree::x() - 6.8) * s + (Tree::y() - 6.1) * c)
-        .max((Tree::x() - 6.8) * s - (Tree::y() - 6.1) * c)
-        .max(Tree::constant(2.0) - Tree::x())
-        .max((Tree::z() - 6.1).abs() - 0.9);
-    let corner_sheet = sphere_at(8.0, 8.0, 8.0, 0.8);
-    // Keep (6,8,8), (8,6,8), (8,8,6) strictly outside so [6,8]^3 has two
-    // disjoint sheets: sheet 0 at interior corner (6,6,6) and sheet 1 at
-    // outer bbox corner (8,8,8) whose 3 edges all lie on the bbox boundary.
-    let saddle_pair = sphere_at(6.0, 6.0, 6.0, 0.9)
-        .min(sphere_at(4.0, 8.0, 8.0, 0.9))
-        .min(sphere_at(4.0, 6.0, 6.0, 0.9));
-    let field = wedge_in.min(corner_sheet).min(saddle_pair);
+    let widen = (Tree::x() - 4.0).max(0.0) * 3.0;
+    let acute_fin = (u.clone() * s + w.clone() * c - widen.clone())
+        .max(u * s - w * c - widen)
+        .max(Tree::x() - 4.5)
+        .max(Tree::constant(1.5) - Tree::x())
+        .max(Tree::constant(4.0) - yr)
+        .max(Tree::constant(4.0) - zr);
+    // Saddle on face x = 2 of C_in = [2,4]x[4,6]x[4,6]: (2,4,4) inside acute_fin,
+    // (2,6,6) inside saddle_corner, (2,6,4) & (2,4,6) outside -> pre-flags C_in
+    // on Pass 0 while leaving C_corner = [4,6]^3 unflagged!
+    let saddle_corner = sphere_at(2.0, 6.0, 6.0, 0.5);
+    let field = acute_fin.min(corner_sheet).min(saddle_corner);
 
-    for depth in [3u8, 4u8] {
+    for depth in [3u8] {
         let shape = VmShape::from(field.clone());
         let bound = shape.try_into().unwrap();
         let settings = CertifiedMdcSettings {
             depth,
             max_extra_depth: 0,
-            world_to_model: bbox_matrix([-8.0; 3], [8.0; 3]),
+            world_to_model: bbox_matrix([-10.0; 3], [6.0; 3]),
             ..Default::default()
         };
         let (mesh, stats) = mesh_certified_mdc_with_stats(&bound, &settings)

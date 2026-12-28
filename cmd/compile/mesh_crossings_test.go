@@ -955,24 +955,41 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 }
 
 // Issue #20 (R5): clipped --bbox on a multi-sheet corner geometry must not
-// panic when an unflagged multi-sheet neighbor has a second sheet whose edges
-// all lie on the outer bbox boundary.
+// panic when an unflagged multi-sheet neighbor at d_max has a second sheet
+// whose edges all lie on the outer bbox boundary (`all_valid == false`).
 func TestRun_STL_CertifiedMDC_ClippedBBoxMultiSheet(t *testing.T) {
 	tmp := t.TempDir()
 	gslPath := filepath.Join(tmp, "clipped_multisheet.gsl")
+	// On --bbox=-10,-10,-10,6,6,6 with --subdivision 1 (d_max = 3, cell = 2.0),
+	// the multi-sheet / sharp features refine to d_max = 3 so the outer bbox
+	// corner leaf [4, 6]^3 (coord [7, 7, 7]) has sheet 0 at interior corner
+	// (4, 4, 4) and sheet 1 (`cornerSheet`) strictly on outer bbox corner
+	// (6, 6, 6), while its interior neighbor [2, 4]x[4, 6]^2 is pre-flagged via
+	// a saddle face and triggers a demand 2D face split on x = 4.
 	gslSrc := `
-cornerSheet = length(p - [8, 8, 8]) - 0.8;
-s1 = length(p - [6, 6, 6]) - 0.9;
-s2 = length(p - [4, 8, 8]) - 0.9;
-s3 = length(p - [4, 6, 6]) - 0.9;
-wedge = max((p.x - 6.8) * 0.043619 + (p.y - 6.1) * 0.999048,
-            (p.x - 6.8) * 0.043619 - (p.y - 6.1) * 0.999048,
-            2.0 - p.x,
-            abs(p.z - 6.1) - 0.9);
-return min(wedge, cornerSheet, s1, s2, s3);
+yr = 10.0 - p.y;
+zr = 10.0 - p.z;
+invSqrt2 = 0.7071067811865475;
+u = (yr + zr - 15.8) * invSqrt2;
+w = (yr - zr) * invSqrt2;
+s = 0.043619387365336;
+c = 0.9990482215818578;
+widen = max(p.x - 4.0, 0.0) * 3.0;
+acuteFin = max(u * s + w * c - widen,
+               u * s - w * c - widen,
+               p.x - 4.5,
+               1.5 - p.x,
+               4.0 - yr,
+               4.0 - zr);
+cornerSheet = length([p.x - 6.0, p.y - 6.0, p.z - 6.0]) - 0.4;
+saddleCorner = length([p.x - 2.0, p.y - 6.0, p.z - 6.0]) - 0.5;
+// Force d=1 [-2,6]^3 and d=2 [2,6]^3 to refine to d_max = 3 (cell [4,6]^3).
+refine1 = length([p.x + 2.0, p.y + 2.0, p.z + 2.0]) - 0.5;
+refine2 = length([p.x - 2.0, p.y - 2.0, p.z - 2.0]) - 0.5;
+return min(acuteFin, cornerSheet, saddleCorner, refine1, refine2);
 `
 	require.NoError(t, os.WriteFile(gslPath, []byte(gslSrc), 0o644))
-	tris := meshedWithAlgo(t, "certified-mdc", gslPath, "--subdivision", "3", "--bbox=-8,-8,-8,8,8,8")
+	tris := meshedWithAlgo(t, "certified-mdc", gslPath, "--subdivision", "1", "--bbox=-10,-10,-10,6,6,6")
 	require.True(t, len(tris) > 0, "clipped_multisheet: expected non-empty mesh")
 	topo := inspectSTL(tris)
 	assert.Equal(t, 0, topo.nonManifoldEdges, "clipped_multisheet: non-manifold edges")

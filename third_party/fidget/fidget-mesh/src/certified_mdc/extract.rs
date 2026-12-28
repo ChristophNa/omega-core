@@ -54,8 +54,12 @@ const SMOOTH_TILT_COS: f64 = 0.5;
 /// genuine sharp CAD creases such as 90° rims or 45° chamfers).
 const SMOOTH_GRAD_CONSIST_COS: f64 = 0.766_044_443_118_978;
 
-/// Cosine threshold for classifying a sheet loop as smooth (`cos(35°)`).
-const SMOOTH_SHEET_NORMAL_COS: f64 = 0.819_152_044_288_991_8;
+/// Cosine threshold for classifying a sheet/cell as smooth (`cos(48°)`),
+/// shared across smooth-tilt detection (`find_sdf_normal_defects`) and both
+/// Stage 2 resolvers (`solve_cell_visibility_vertices` and
+/// `optimize_flagged_cells_for_folds`), matching `octree.rs`'s curved-round
+/// threshold so every smooth-tilted cell is consistently optimized as smooth.
+const SMOOTH_SHEET_NORMAL_COS: f64 = 0.669_130_606_228_894_8;
 
 /// Maximum boundary vertices per sheet loop inside a cell (up to 12 edge
 /// crossings plus up to 6 demand-split 2D face vertices).
@@ -631,7 +635,7 @@ pub(crate) fn solve_cell_visibility_vertices<F: Function + RenderHints + Clone>(
     let mut smooth_sheets = ArrayVec::<bool, 4>::new();
 
     for sheet in &leaf.sheets {
-        smooth_sheets.push(sheet.min_normal_dot > SMOOTH_SHEET_NORMAL_COS);
+        smooth_sheets.push(sheet.min_normal_dot >= SMOOTH_SHEET_NORMAL_COS);
         let mut sum = [0.0f64; 3];
         let mut nsum = [0.0f64; 3];
         for &e in &sheet.loop_edges {
@@ -1762,13 +1766,13 @@ fn find_sdf_normal_defects<F: Function + RenderHints + Clone>(
             } else if dot_unit < SMOOTH_TILT_COS {
                 let ti = start + off;
                 // Exclude triangles owned by any cell containing a genuine
-                // sharp crease or acute wedge (`min_normal_dot < cos(48°)`).
+                // sharp crease or acute wedge (`min_normal_dot < SMOOTH_SHEET_NORMAL_COS`).
                 let owners_smooth = tri_owners[ti].iter().all(|&cid| {
                     match &octree.nodes[cid].kind {
                         NodeKind::Leaf(leaf) => leaf
                             .sheets
                             .iter()
-                            .all(|s| s.min_normal_dot >= 0.669_130_606),
+                            .all(|s| s.min_normal_dot >= SMOOTH_SHEET_NORMAL_COS),
                         _ => true,
                     }
                 });
@@ -2163,7 +2167,7 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
             let k = leaf.sheets.len();
             let sidx = sheet_idx as usize;
             let is_smooth_sheet =
-                leaf.sheets[sidx].min_normal_dot > SMOOTH_SHEET_NORMAL_COS;
+                leaf.sheets[sidx].min_normal_dot >= SMOOTH_SHEET_NORMAL_COS;
             let canon_h = 2.0 / ((1u64 << depth) as f64);
 
             // Gather boundary loops & current sheet positions for exact
@@ -2891,12 +2895,16 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                 #[derive(Copy, Clone)]
                 struct FScore {
                     n_inv: usize,
+                    n_smooth_tilt: usize,
                     n_fold: usize,
                     penalty: f64,
                 }
                 let f_better = |a: FScore, b: FScore| -> bool {
                     if a.n_inv != b.n_inv {
                         return a.n_inv < b.n_inv;
+                    }
+                    if a.n_smooth_tilt != b.n_smooth_tilt {
+                        return a.n_smooth_tilt < b.n_smooth_tilt;
                     }
                     if a.n_fold != b.n_fold {
                         return a.n_fold < b.n_fold;
@@ -2909,7 +2917,7 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                         NodeKind::Leaf(leaf) => leaf
                             .sheets
                             .iter()
-                            .all(|s| s.min_normal_dot > SMOOTH_SHEET_NORMAL_COS),
+                            .all(|s| s.min_normal_dot >= SMOOTH_SHEET_NORMAL_COS),
                         _ => true,
                     }
                 });
@@ -2985,6 +2993,7 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                         0.0
                     };
                     let mut n_inv = 0usize;
+                    let mut n_smooth_tilt = 0usize;
                     let mut min_sdf_cos = 1.0f64;
                     for (n, g) in cand_norms.iter().zip(grads.iter()) {
                         if !g.dx.is_finite()
@@ -3006,6 +3015,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             (n[0] * gw[0] + n[1] * gw[1] + n[2] * gw[2]) / gn;
                         if !(du > 1e-3) {
                             n_inv += 1;
+                        } else if face_owners_smooth && du < SMOOTH_TILT_COS {
+                            n_smooth_tilt += 1;
                         }
                         if du < min_sdf_cos {
                             min_sdf_cos = du;
@@ -3014,6 +3025,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
 
                     let mut n_fold = 0usize;
                     let mut min_edge_cos = 1.0f64;
+                    let mut edge_jump_sum = 0.0f64;
+                    let mut edge_jump_cnt = 0usize;
                     for (i, info) in ft_infos.iter().enumerate() {
                         let ni = cand_norms[i];
                         let mut bad_i = 0u8;
@@ -3027,6 +3040,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             if d < min_edge_cos {
                                 min_edge_cos = d;
                             }
+                            edge_jump_sum += (1.0 - d).max(0.0);
+                            edge_jump_cnt += 1;
                         }
                         for &(en, ext_other_bad) in &info.ext_nbs {
                             let d =
@@ -3042,19 +3057,33 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             if d < min_edge_cos {
                                 min_edge_cos = d;
                             }
+                            edge_jump_sum += (1.0 - d).max(0.0);
+                            edge_jump_cnt += 1;
                         }
                         if bad_i >= 2 {
                             n_fold += 1;
                         }
                     }
-                    let surf_w = if face_owners_smooth { 12.0 } else { 0.25 };
-                    let penalty = 4.0 * (0.25 - min_sdf_cos).max(0.0)
-                        + 2.0 * (0.05 - min_edge_cos).max(0.0)
-                        + surf_w * surf_err_pf;
+                    let mean_edge_jump = if edge_jump_cnt > 0 {
+                        edge_jump_sum / (edge_jump_cnt as f64)
+                    } else {
+                        0.0
+                    };
+                    let penalty = if face_owners_smooth {
+                        4.0 * (0.60 - min_sdf_cos).max(0.0)
+                            + 2.5 * (0.94 - min_edge_cos).max(0.0)
+                            + 1.5 * mean_edge_jump
+                            + 12.0 * surf_err_pf
+                    } else {
+                        4.0 * (0.25 - min_sdf_cos).max(0.0)
+                            + 2.0 * (0.05 - min_edge_cos).max(0.0)
+                            + 0.25 * surf_err_pf
+                    };
                     Some((
                         pf,
                         FScore {
                             n_inv,
+                            n_smooth_tilt,
                             n_fold,
                             penalty,
                         },
