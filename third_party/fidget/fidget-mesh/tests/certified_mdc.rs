@@ -355,6 +355,7 @@ fn audit_mesh(mesh: &Mesh) -> MeshAudit {
 
 struct SdfAudit {
     inv_tris: usize,
+    smooth_tilted_tris: usize,
     p95_err: f64,
     max_err: f64,
 }
@@ -392,6 +393,8 @@ fn audit_sdf(mesh: &Mesh, tree: Tree) -> SdfAudit {
         )
         .unwrap();
     let mut errs: Vec<f64> = Vec::with_capacity(vgrads.len());
+    let mut v_unit_grads: Vec<Option<[f64; 3]>> =
+        Vec::with_capacity(vgrads.len());
     for g in vgrads.iter() {
         let gn = ((g.dx as f64).powi(2)
             + (g.dy as f64).powi(2)
@@ -399,6 +402,13 @@ fn audit_sdf(mesh: &Mesh, tree: Tree) -> SdfAudit {
         .sqrt();
         if gn > 1e-6 && gn.is_finite() && g.v.is_finite() {
             errs.push((g.v as f64).abs() / gn);
+            v_unit_grads.push(Some([
+                g.dx as f64 / gn,
+                g.dy as f64 / gn,
+                g.dz as f64 / gn,
+            ]));
+        } else {
+            v_unit_grads.push(None);
         }
     }
     errs.sort_by(|a, b| a.total_cmp(b));
@@ -448,22 +458,148 @@ fn audit_sdf(mesh: &Mesh, tree: Tree) -> SdfAudit {
         )
         .unwrap();
     let mut inv_tris = 0usize;
-    for (n, g) in normals.iter().zip(cgrads.iter()) {
+    let mut c_unit_grads: Vec<Option<[f64; 3]>> =
+        Vec::with_capacity(mesh.triangles.len());
+    let mut steep_cands: Vec<usize> = Vec::new();
+    for (ti, (n, g)) in normals.iter().zip(cgrads.iter()).enumerate() {
         let gn = ((g.dx as f64).powi(2)
             + (g.dy as f64).powi(2)
             + (g.dz as f64).powi(2))
         .sqrt();
         if gn <= 1e-6 || !gn.is_finite() {
+            c_unit_grads.push(None);
             continue;
         }
-        let dot = n[0] * g.dx as f64 + n[1] * g.dy as f64 + n[2] * g.dz as f64;
-        if !(dot > 0.0) {
+        let gu = [g.dx as f64 / gn, g.dy as f64 / gn, g.dz as f64 / gn];
+        c_unit_grads.push(Some(gu));
+        let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let dot_unit = if nl > 0.0 && nl.is_finite() {
+            (n[0] * gu[0] + n[1] * gu[1] + n[2] * gu[2]) / nl
+        } else {
+            0.0
+        };
+        if !(dot_unit > 0.0) {
             inv_tris += 1;
+        } else if dot_unit < 0.5 {
+            steep_cands.push(ti);
+        }
+    }
+
+    // Count smooth-region triangles tilted >60° off ∇f(centroid): vertex and
+    // welded edge-neighbor centroid gradients all agree with ∇f(centroid)
+    // within 40° (excluding genuine sharp CAD creases).
+    let mut smooth_tilted_tris = 0usize;
+    if !steep_cands.is_empty() {
+        type Key = [u32; 3];
+        let mut edges: HashMap<(Key, Key), Vec<usize>> =
+            HashMap::with_capacity(mesh.triangles.len() * 3 / 2);
+        for (ti, t) in mesh.triangles.iter().enumerate() {
+            let ks = [
+                norm_f32_key([
+                    mesh.vertices[t.x].x,
+                    mesh.vertices[t.x].y,
+                    mesh.vertices[t.x].z,
+                ]),
+                norm_f32_key([
+                    mesh.vertices[t.y].x,
+                    mesh.vertices[t.y].y,
+                    mesh.vertices[t.y].z,
+                ]),
+                norm_f32_key([
+                    mesh.vertices[t.z].x,
+                    mesh.vertices[t.z].y,
+                    mesh.vertices[t.z].z,
+                ]),
+            ];
+            for e in 0..3 {
+                let mut u = ks[e];
+                let mut w = ks[(e + 1) % 3];
+                if u == w {
+                    continue;
+                }
+                if w < u {
+                    std::mem::swap(&mut u, &mut w);
+                }
+                edges.entry((u, w)).or_default().push(ti);
+            }
+        }
+        let cos40 = 40.0_f64.to_radians().cos();
+        for &ti in &steep_cands {
+            let Some(gc) = c_unit_grads[ti] else {
+                continue;
+            };
+            let t = mesh.triangles[ti];
+            let (Some(g0), Some(g1), Some(g2)) =
+                (v_unit_grads[t.x], v_unit_grads[t.y], v_unit_grads[t.z])
+            else {
+                continue;
+            };
+            let gs = [gc, g0, g1, g2];
+            let mut smooth = true;
+            for a in 0..4 {
+                for b in (a + 1)..4 {
+                    let d = gs[a][0] * gs[b][0]
+                        + gs[a][1] * gs[b][1]
+                        + gs[a][2] * gs[b][2];
+                    if d < cos40 {
+                        smooth = false;
+                        break;
+                    }
+                }
+            }
+            if !smooth {
+                continue;
+            }
+            let ks = [
+                norm_f32_key([
+                    mesh.vertices[t.x].x,
+                    mesh.vertices[t.x].y,
+                    mesh.vertices[t.x].z,
+                ]),
+                norm_f32_key([
+                    mesh.vertices[t.y].x,
+                    mesh.vertices[t.y].y,
+                    mesh.vertices[t.y].z,
+                ]),
+                norm_f32_key([
+                    mesh.vertices[t.z].x,
+                    mesh.vertices[t.z].y,
+                    mesh.vertices[t.z].z,
+                ]),
+            ];
+            for e in 0..3 {
+                let mut u = ks[e];
+                let mut w = ks[(e + 1) % 3];
+                if u == w {
+                    continue;
+                }
+                if w < u {
+                    std::mem::swap(&mut u, &mut w);
+                }
+                if let Some(inc) = edges.get(&(u, w)) {
+                    if inc.len() == 2 {
+                        let nb = if inc[0] == ti { inc[1] } else { inc[0] };
+                        if let Some(gnb) = c_unit_grads[nb] {
+                            let d = gc[0] * gnb[0]
+                                + gc[1] * gnb[1]
+                                + gc[2] * gnb[2];
+                            if d < cos40 {
+                                smooth = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if smooth {
+                smooth_tilted_tris += 1;
+            }
         }
     }
 
     SdfAudit {
         inv_tris,
+        smooth_tilted_tris,
         p95_err,
         max_err,
     }
@@ -803,6 +939,10 @@ fn sliver_rim_repro_clean_and_sharp() {
         assert_eq!(stats.remaining_folded, 0);
         let sdf = audit_sdf(&mesh, sliver_rim_tree());
         assert_eq!(sdf.inv_tris, 0, "sliver_rim_d{depth}: inverted tris");
+        assert_eq!(
+            sdf.smooth_tilted_tris, 0,
+            "sliver_rim_d{depth}: smooth-region >60° tilted tris"
+        );
         assert!(
             sdf.p95_err < 0.005 && sdf.max_err < 0.02,
             "sliver_rim_d{depth}: off-surface drift p95={:.5} max={:.5}",
@@ -884,6 +1024,10 @@ fn inner_fillet_pocket_repro_clean_sharp_and_smooth() {
     assert_eq!(stats.remaining_folded, 0);
     let sdf = audit_sdf(&mesh, inner_fillet_pocket_tree());
     assert_eq!(sdf.inv_tris, 0, "inner_fillet_pocket_d6: inverted tris");
+    assert_eq!(
+        sdf.smooth_tilted_tris, 0,
+        "inner_fillet_pocket_d6: smooth-region >60° tilted tris"
+    );
     assert!(
         sdf.p95_err < 0.01 && sdf.max_err < 0.03,
         "inner_fillet_pocket_d6: off-surface drift p95={:.5} max={:.5}",
@@ -1206,4 +1350,166 @@ fn non_unit_gradient_field_respects_d_max_cap() {
         s_quad.surface_leaves,
         s_unit.surface_leaves
     );
+}
+
+#[test]
+fn smooth_conrod_shoulder_has_no_steep_tilts_or_dimples() {
+    // Models the conrod big-end shoulder (R=1 mm edgeRound + R=3 mm stepFillet
+    // + R=3 mm boss blend) at the exact d7 conrod grid resolution (~1.47 mm
+    // base cell) covering both (25.75, ±10.76, ±10.40) and
+    // (19.5..21.5, ±19.0..20.5, ±7.8..9.5).
+    let x = Tree::x();
+    let y = Tree::y();
+    let big_eye = (x.clone().square() + y.clone().square()).sqrt() - 28.0;
+    let boss = (x.clone().abs() - 13.0).max(y.clone().abs() - 32.6);
+    let big_outline = union_round2(big_eye.clone(), boss, 3.0);
+    let shank = y.abs() - (Tree::constant(13.0) - x.clone() * (4.0 / 120.0));
+    let outline = union_round2(big_outline.clone(), shank, 10.0);
+
+    let plate = extrude_round(outline.clone(), -7.0, 7.0, 1.0);
+    let big_end = extrude_round(big_outline, -11.0, 11.0, 1.0);
+    let blank = union_round2(plate, big_end, 3.0).max(outline);
+    let crop = (Tree::constant(10.0) - x.clone()).max(x - 42.0);
+    let shoulder = blank.max(crop);
+
+    let (mesh, stats) = mesh_tree(
+        shoulder.clone(),
+        5,
+        [6.0, -36.0, -24.0],
+        [54.0, 36.0, 24.0],
+    );
+    assert_clean("smooth_conrod_shoulder", &mesh, 0.0, 1.0);
+    assert_eq!(stats.remaining_crossings, 0);
+    assert_eq!(stats.remaining_collapsed, 0);
+    assert_eq!(stats.remaining_folded, 0);
+
+    let sdf = audit_sdf(&mesh, shoulder);
+    assert_eq!(sdf.inv_tris, 0, "shoulder: inverted tris");
+    assert_eq!(
+        sdf.smooth_tilted_tris, 0,
+        "shoulder: smooth-region >60° tilted tris"
+    );
+    assert!(
+        sdf.p95_err < 0.005 && sdf.max_err < 0.02,
+        "shoulder: off-surface drift p95={:.5} max={:.5}",
+        sdf.p95_err,
+        sdf.max_err
+    );
+
+    // Verify no abrupt dihedral spike / boxy dimple or wall-crowded edge in
+    // the big-end shoulder region (19.5..21.5, ±19.0..20.5, ±7.8..9.5).
+    let mut edge_normals: HashMap<(usize, usize), Vec<Vector3<f64>>> =
+        HashMap::new();
+    let mut shoulder_tris = 0usize;
+    let mut min_edge = f64::INFINITY;
+    for t in &mesh.triangles {
+        let p0 = mesh.vertices[t.x].cast::<f64>();
+        let p1 = mesh.vertices[t.y].cast::<f64>();
+        let p2 = mesh.vertices[t.z].cast::<f64>();
+        let c = (p0 + p1 + p2) / 3.0;
+        if c.x >= 19.5
+            && c.x <= 21.5
+            && c.y.abs() >= 19.0
+            && c.y.abs() <= 20.5
+            && c.z.abs() >= 7.8
+            && c.z.abs() <= 9.5
+        {
+            shoulder_tris += 1;
+            let n = (p1 - p0).cross(&(p2 - p0));
+            let len = n.norm();
+            if len > 0.0 {
+                let nu = n / len;
+                let vs = [t.x, t.y, t.z];
+                let ps = [p0, p1, p2];
+                for e in 0..3 {
+                    let el = (ps[e] - ps[(e + 1) % 3]).norm();
+                    if el < min_edge {
+                        min_edge = el;
+                    }
+                    let a = vs[e].min(vs[(e + 1) % 3]);
+                    let b = vs[e].max(vs[(e + 1) % 3]);
+                    edge_normals.entry((a, b)).or_default().push(nu);
+                }
+            }
+        }
+    }
+    assert!(shoulder_tris > 0, "expected triangles in big-end shoulder region");
+    assert!(
+        min_edge >= 0.04,
+        "shoulder: wall-crowded edge {:.5} mm < 0.04 mm",
+        min_edge
+    );
+    let mut max_dih = 0.0f64;
+    for ns in edge_normals.values() {
+        if ns.len() == 2 {
+            let dih = ns[0].dot(&ns[1]).clamp(-1.0, 1.0).acos().to_degrees();
+            if dih > max_dih {
+                max_dih = dih;
+            }
+        }
+    }
+    assert!(
+        max_dih <= 28.0,
+        "shoulder: abrupt dihedral spike {max_dih:.2}° > 28°"
+    );
+}
+
+#[test]
+fn clipped_bbox_multi_sheet_r5_fallback_no_panic() {
+    // Regression test for R5: on a clipped bbox, a multi-sheet leaf on the
+    // outer bbox corner has sheet 0 entering an interior face (adjacent to a
+    // flagged saddle/wedge cell so Stage 2 optimization touches the neighbor),
+    // while sheet 1's edges all lie strictly on the outer bbox boundary
+    // (`all_valid == false`, leaving `(cid, 1)` absent from `sheet_vid`).
+    //
+    // On [-8, 8]^3 at depth 3 (max_extra_depth = 0, cell size = 2.0), the
+    // outer corner leaf is [6, 8]^3:
+    // - Corner sphere at (8, 8, 8) with R = 0.8 produces sheet 1 strictly on
+    //   the outer bbox corner (all 3 edges on x=8, y=8, z=8).
+    // - Tilted thin acute wedge + saddle spheres near x = 6, y = 6..8, z = 6..8
+    //   create sheet 0 entering through face x = 6 and trigger Stage 2
+    //   splitting & fold/inversion optimization across face x = 6.
+    let sphere_at = |cx: f32, cy: f32, cz: f32, r: f32| {
+        ((Tree::x() - cx).square()
+            + (Tree::y() - cy).square()
+            + (Tree::z() - cz).square())
+            .sqrt()
+            - r
+    };
+    let half = 0.5 * 5.0_f64.to_radians();
+    let s = half.sin() as f32;
+    let c = half.cos() as f32;
+    let wedge_in = ((Tree::x() - 6.8) * s + (Tree::y() - 6.1) * c)
+        .max((Tree::x() - 6.8) * s - (Tree::y() - 6.1) * c)
+        .max(Tree::constant(2.0) - Tree::x())
+        .max((Tree::z() - 6.1).abs() - 0.9);
+    let corner_sheet = sphere_at(8.0, 8.0, 8.0, 0.8);
+    // Keep (6,8,8), (8,6,8), (8,8,6) strictly outside so [6,8]^3 has two
+    // disjoint sheets: sheet 0 at interior corner (6,6,6) and sheet 1 at
+    // outer bbox corner (8,8,8) whose 3 edges all lie on the bbox boundary.
+    let saddle_pair = sphere_at(6.0, 6.0, 6.0, 0.9)
+        .min(sphere_at(4.0, 8.0, 8.0, 0.9))
+        .min(sphere_at(4.0, 6.0, 6.0, 0.9));
+    let field = wedge_in.min(corner_sheet).min(saddle_pair);
+
+    for depth in [3u8, 4u8] {
+        let shape = VmShape::from(field.clone());
+        let bound = shape.try_into().unwrap();
+        let settings = CertifiedMdcSettings {
+            depth,
+            max_extra_depth: 0,
+            world_to_model: bbox_matrix([-8.0; 3], [8.0; 3]),
+            ..Default::default()
+        };
+        let (mesh, stats) = mesh_certified_mdc_with_stats(&bound, &settings)
+            .expect("not cancelled");
+        let a = audit_mesh(&mesh);
+        assert!(a.tris > 0, "clipped_d{depth}: expected non-empty mesh");
+        assert_eq!(a.non_manifold_edges, 0, "clipped_d{depth}: NM edges");
+        assert_eq!(a.flipped_edges, 0, "clipped_d{depth}: flipped edges");
+        assert_eq!(a.collapsed_tris, 0, "clipped_d{depth}: collapsed tris");
+        assert_eq!(a.crossings, 0, "clipped_d{depth}: crossings");
+        assert_eq!(stats.remaining_crossings, 0);
+        assert_eq!(stats.remaining_collapsed, 0);
+    }
 }

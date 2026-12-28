@@ -450,6 +450,7 @@ func assertCertifiedMDCQuality(
 	expr string,
 	wantVol, relTol float64,
 	maxP95, maxErr float64,
+	checkSmoothTilt bool,
 ) {
 	t.Helper()
 	assertCleanSimplexSTL(t, name, tris, wantVol, relTol)
@@ -466,17 +467,22 @@ func assertCertifiedMDCQuality(
 		expr = retExprs[0]
 	}
 
-	// Deduplicate vertices by normalized float32 bits for vertex surface error.
-	seenVert := make(map[[3]uint32]struct{}, len(tris)/2)
+	// Deduplicate vertices by normalized float32 bits for vertex surface error
+	// and smooth-region gradient consistency checks.
+	vertMap := make(map[[3]uint32]int, len(tris)/2)
 	vPts := make([][3]float64, 0, len(tris)/2)
+	triVIdx := make([][3]int, len(tris))
 	cPts := make([][3]float64, len(tris))
 	for i, tri := range tris {
 		for k := range 3 {
 			vk := normF32Key(tri[k])
-			if _, ok := seenVert[vk]; !ok {
-				seenVert[vk] = struct{}{}
+			id, ok := vertMap[vk]
+			if !ok {
+				id = len(vPts)
+				vertMap[vk] = id
 				vPts = append(vPts, [3]float64{float64(tri[k][0]), float64(tri[k][1]), float64(tri[k][2])})
 			}
+			triVIdx[i][k] = id
 		}
 		cPts[i] = [3]float64{
 			(float64(tri[0][0]) + float64(tri[1][0]) + float64(tri[2][0])) / 3.0,
@@ -488,31 +494,110 @@ func assertCertifiedMDCQuality(
 	ctx := context.Background()
 	cGroups, err := e.EvalGsl(ctx, nil, gslCode, "", []string{expr}, cPts)
 	require.NoError(t, err, "%s: EvalGsl centroids", name)
+	cSamples := cGroups[0].Samples[0]
 	invTris := 0
-	for i, s := range cGroups[0].Samples[0] {
+	cUnitGrads := make([][3]float64, len(tris))
+	cGradValid := make([]bool, len(tris))
+	var steepCands []int
+	for i, s := range cSamples {
 		dx, dy, dz := float64(s.Dx), float64(s.Dy), float64(s.Dz)
 		gn := math.Sqrt(dx*dx + dy*dy + dz*dz)
 		if gn <= 1e-6 || math.IsNaN(gn) {
 			continue
 		}
+		gu := [3]float64{dx / gn, dy / gn, dz / gn}
+		cUnitGrads[i] = gu
+		cGradValid[i] = true
 		tri := tris[i]
 		ab := [3]float64{float64(tri[1][0] - tri[0][0]), float64(tri[1][1] - tri[0][1]), float64(tri[1][2] - tri[0][2])}
 		ac := [3]float64{float64(tri[2][0] - tri[0][0]), float64(tri[2][1] - tri[0][1]), float64(tri[2][2] - tri[0][2])}
 		nx := ab[1]*ac[2] - ab[2]*ac[1]
 		ny := ab[2]*ac[0] - ab[0]*ac[2]
 		nz := ab[0]*ac[1] - ab[1]*ac[0]
-		if nx*dx+ny*dy+nz*dz <= 0 {
+		nl := math.Sqrt(nx*nx + ny*ny + nz*nz)
+		dotUnit := 0.0
+		if nl > 0 && !math.IsNaN(nl) {
+			dotUnit = (nx*gu[0] + ny*gu[1] + nz*gu[2]) / nl
+		}
+		if dotUnit <= 0 {
 			invTris++
+		} else if dotUnit < 0.5 {
+			steepCands = append(steepCands, i)
 		}
 	}
 	assert.Equal(t, 0, invTris, "%s: SDF-normal-inverted triangles (n_tri · ∇f <= 0)", name)
 
+	needVertEval := maxP95 > 0 || maxErr > 0 || (checkSmoothTilt && len(steepCands) > 0)
+	if !needVertEval {
+		return
+	}
+	vGroups, err := e.EvalGsl(ctx, nil, gslCode, "", []string{expr}, vPts)
+	require.NoError(t, err, "%s: EvalGsl vertices", name)
+	vSamples := vGroups[0].Samples[0]
+
+	// Verify 0 smooth-region triangles tilted >60° off ∇f(centroid) when
+	// surrounding vertex gradients and 1-ring incident triangle centroid
+	// gradients agree within 40° (excluding genuine sharp CAD creases such as
+	// the counterbore rim at X=13 and razor-sharp acute wedge tips).
+	if checkSmoothTilt && len(steepCands) > 0 {
+		vertTris := make([][]int, len(vPts))
+		for ti, tv := range triVIdx {
+			vertTris[tv[0]] = append(vertTris[tv[0]], ti)
+			vertTris[tv[1]] = append(vertTris[tv[1]], ti)
+			vertTris[tv[2]] = append(vertTris[tv[2]], ti)
+		}
+		vUnitGrads := make([][3]float64, len(vPts))
+		vGradValid := make([]bool, len(vPts))
+		for vi, s := range vSamples {
+			dx, dy, dz := float64(s.Dx), float64(s.Dy), float64(s.Dz)
+			gn := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if gn > 1e-6 && !math.IsNaN(gn) {
+				vUnitGrads[vi] = [3]float64{dx / gn, dy / gn, dz / gn}
+				vGradValid[vi] = true
+			}
+		}
+		cos40 := math.Cos(40.0 * math.Pi / 180.0)
+		smoothTilted := 0
+		for _, ti := range steepCands {
+			gc := cUnitGrads[ti]
+			tv := triVIdx[ti]
+			if !vGradValid[tv[0]] || !vGradValid[tv[1]] || !vGradValid[tv[2]] {
+				continue
+			}
+			gs := [4][3]float64{gc, vUnitGrads[tv[0]], vUnitGrads[tv[1]], vUnitGrads[tv[2]]}
+			smooth := true
+			for a := 0; a < 4 && smooth; a++ {
+				for b := a + 1; b < 4; b++ {
+					if gs[a][0]*gs[b][0]+gs[a][1]*gs[b][1]+gs[a][2]*gs[b][2] < cos40 {
+						smooth = false
+						break
+					}
+				}
+			}
+			for k := 0; k < 3 && smooth; k++ {
+				for _, nb := range vertTris[tv[k]] {
+					if nb == ti || !cGradValid[nb] {
+						continue
+					}
+					gnb := cUnitGrads[nb]
+					if gc[0]*gnb[0]+gc[1]*gnb[1]+gc[2]*gnb[2] < cos40 {
+						smooth = false
+						break
+					}
+				}
+			}
+			if smooth {
+				smoothTilted++
+				t.Logf("%s smooth >60° tilt tri %d at (%.3f, %.3f, %.3f)", name, ti, cPts[ti][0], cPts[ti][1], cPts[ti][2])
+			}
+		}
+		assert.Equal(t, 0, smoothTilted, "%s: smooth-region triangles tilted >60° off ∇f(centroid)", name)
+	}
+
 	if maxP95 > 0 || maxErr > 0 {
-		vGroups, err := e.EvalGsl(ctx, nil, gslCode, "", []string{expr}, vPts)
-		require.NoError(t, err, "%s: EvalGsl vertices", name)
 		errs := make([]float64, 0, len(vPts))
 		worst := 0.0
-		for _, s := range vGroups[0].Samples[0] {
+		for _, s := range vSamples {
 			dx, dy, dz, val := float64(s.Dx), float64(s.Dy), float64(s.Dz), float64(s.Value)
 			gn := math.Sqrt(dx*dx + dy*dy + dz*dz)
 			if gn > 1e-6 && !math.IsNaN(val) && !math.IsNaN(gn) {
@@ -583,7 +668,7 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 		t.Run("sliver_rim_d"+depth, func(t *testing.T) {
 			tris := meshedWithAlgo(t, "certified-mdc", sliverPath,
 				"--subdivision", depth, "--bbox=2,14,-13,28,40,13")
-			assertCertifiedMDCQuality(t, ev, "sliver_rim_d"+depth, tris, sliverCode, "", 0, 1, 0.005, 0.02)
+			assertCertifiedMDCQuality(t, ev, "sliver_rim_d"+depth, tris, sliverCode, "", 0, 1, 0.005, 0.02, true)
 
 			verts, edges := buildEdgeNormals(tris)
 			var rimDevs []float64
@@ -618,7 +703,7 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 		require.NoError(t, err)
 		tris := meshedWithAlgo(t, "certified-mdc", ifpPath,
 			"--subdivision", "6", "--bbox=0,-35,-35,70,35,35")
-		assertCertifiedMDCQuality(t, ev, "inner_fillet_pocket_d6", tris, string(ifpCodeBytes), "", 0, 1, 0.01, 0.03)
+		assertCertifiedMDCQuality(t, ev, "inner_fillet_pocket_d6", tris, string(ifpCodeBytes), "", 0, 1, 0.01, 0.03, true)
 
 		verts, edges := buildEdgeNormals(tris)
 		var rimDevs []float64
@@ -673,7 +758,7 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 		bssCodeBytes, err := os.ReadFile(bssPath)
 		require.NoError(t, err)
 		tris := meshedWithAlgo(t, "certified-mdc", bssPath, "--subdivision", "6")
-		assertCertifiedMDCQuality(t, ev, "bolt_seat_sliver_d6", tris, string(bssCodeBytes), "", 0, 1, 0.01, 0.05)
+		assertCertifiedMDCQuality(t, ev, "bolt_seat_sliver_d6", tris, string(bssCodeBytes), "", 0, 1, 0.01, 0.05, true)
 	})
 }
 
@@ -693,31 +778,35 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 	}
 
 	singleCases := []struct {
-		name    string
-		file    string
-		depth   string
-		bbox    string
-		wantVol float64
-		relTol  float64
+		name            string
+		file            string
+		depth           string
+		bbox            string
+		wantVol         float64
+		relTol          float64
+		checkSmoothTilt bool
 	}{
-		{"cylinder_rim_touch", "cylinder_rim_touch.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 25.0 * 6.0, 0.01},
-		{"cylinder_rim_pleat", "cylinder_rim_pleat.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 5.3 * 5.3 * 6.2, 0.01},
-		{"bolt_seat", "bolt_seat.gsl", "6", "-41.36328125,-45.778125,-14.0546875,145.36328125,45.778125,14.0546875", 61220.0, 0.02},
-		{"cube_tilted", "cube_tilted.gsl", "5", "-20,-20,-20,20,20,20", 8000.0, 0.002},
-		{"cube_untilted_205", "cube_untilted_205.gsl", "5", "-16,-16,-16,16,16,16", 20.5 * 20.5 * 20.5, 0.001},
-		{"wedge60", "wedge60.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(60, -10), 0.005},
-		{"wedge30", "wedge30.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(30, -10), 0.005},
-		{"wedge10", "wedge10.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, -10), 0.02},
-		{"wedge10cut", "wedge10cut.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, 3.0), 0.01},
-		{"wedge05", "wedge05.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(5, -10), 0.035},
-		{"plate05", "plate05.gsl", "5", "-16,-16,-16,16,16,16", 128.0, 0.05},
-		{"slot05", "slot05.gsl", "5", "-16,-16,-16,16,16,16", 4016.0, 0.01},
-		{"needle02", "needle02.gsl", "5", "-16,-16,-16,16,16,16", math.Pi * 0.10 * 0.10 * 16.0, 0.15},
-		{"graze_plane_d5", "graze_plane.gsl", "5", "-16,-16,-16,16,16,16", 1152.0, 0.002},
-		{"graze_plane_d7", "graze_plane.gsl", "7", "-16,-16,-16,16,16,16", 1152.0, 0.002},
-		{"octahedron", "octahedron.gsl", "5", "-16,-16,-16,16,16,16", 4.0 / 3.0 * 1000.0, 0.01},
-		{"cross_ribs", "cross_ribs.gsl", "5", "-16,-16,-16,16,16,16", 189.0, 0.06},
-		{"sphere_tangent", "sphere_tangent.gsl", "5", "-16,-16,-16,16,16,16", 4.0/3.0*math.Pi*125.0 + 1024.0, 0.01},
+		{"cylinder_rim_touch", "cylinder_rim_touch.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 25.0 * 6.0, 0.01, true},
+		{"cylinder_rim_pleat", "cylinder_rim_pleat.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 5.3 * 5.3 * 6.2, 0.01, true},
+		{"bolt_seat", "bolt_seat.gsl", "6", "-41.36328125,-45.778125,-14.0546875,145.36328125,45.778125,14.0546875", 61220.0, 0.02, true},
+		{"cube_tilted", "cube_tilted.gsl", "5", "-20,-20,-20,20,20,20", 8000.0, 0.002, true},
+		{"cube_untilted_205", "cube_untilted_205.gsl", "5", "-16,-16,-16,16,16,16", 20.5 * 20.5 * 20.5, 0.001, true},
+		{"wedge60", "wedge60.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(60, -10), 0.005, true},
+		// Acute knife-edge wedges (30°/10°/5°) are pure 5-plane polyhedra with
+		// zero smooth curved regions; Stage 2 apex pullback bridges 150°–175°
+		// exterior dihedrals where max(top, bot) gradients tie-break to one face.
+		{"wedge30", "wedge30.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(30, -10), 0.005, false},
+		{"wedge10", "wedge10.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, -10), 0.02, false},
+		{"wedge10cut", "wedge10cut.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, 3.0), 0.01, true},
+		{"wedge05", "wedge05.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(5, -10), 0.035, false},
+		{"plate05", "plate05.gsl", "5", "-16,-16,-16,16,16,16", 128.0, 0.05, true},
+		{"slot05", "slot05.gsl", "5", "-16,-16,-16,16,16,16", 4016.0, 0.01, true},
+		{"needle02", "needle02.gsl", "5", "-16,-16,-16,16,16,16", math.Pi * 0.10 * 0.10 * 16.0, 0.15, true},
+		{"graze_plane_d5", "graze_plane.gsl", "5", "-16,-16,-16,16,16,16", 1152.0, 0.002, true},
+		{"graze_plane_d7", "graze_plane.gsl", "7", "-16,-16,-16,16,16,16", 1152.0, 0.002, true},
+		{"octahedron", "octahedron.gsl", "5", "-16,-16,-16,16,16,16", 4.0 / 3.0 * 1000.0, 0.01, true},
+		{"cross_ribs", "cross_ribs.gsl", "5", "-16,-16,-16,16,16,16", 189.0, 0.06, true},
+		{"sphere_tangent", "sphere_tangent.gsl", "5", "-16,-16,-16,16,16,16", 4.0/3.0*math.Pi*125.0 + 1024.0, 0.01, true},
 	}
 
 	for _, c := range singleCases {
@@ -727,7 +816,7 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 			require.NoError(t, err)
 			tris := meshedWithAlgo(t, "certified-mdc", path,
 				"--subdivision", c.depth, "--bbox="+c.bbox)
-			assertCertifiedMDCQuality(t, ev, "certified-mdc/"+c.name, tris, string(codeBytes), "", c.wantVol, c.relTol, 0, 0)
+			assertCertifiedMDCQuality(t, ev, "certified-mdc/"+c.name, tris, string(codeBytes), "", c.wantVol, c.relTol, 0, 0, c.checkSmoothTilt)
 		})
 	}
 
@@ -782,10 +871,112 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 				assertCertifiedMDCQuality(
 					t, ev, "certified-mdc/d"+cd.depth+"/"+f.Name,
 					tris, conrodCode, spec.expr,
-					spec.vol, spec.relTol, cd.maxP95, cd.maxErr,
+					spec.vol, spec.relTol, cd.maxP95, cd.maxErr, true,
 				)
+
+				// Issue #20: verify no Stage 2 boxy dimple, wall-crowded edge,
+				// or off-surface step in the conrod d7 big-end shoulder region
+				// (19.5..21.5, ±19.0..20.5, ±7.8..9.5).
+				if cd.depth == "7" && f.Name == "rod.stl" {
+					type vKey = [3]uint32
+					type eKey struct{ a, b vKey }
+					edgeNorms := make(map[eKey][][3]float64)
+					seenV := make(map[vKey]struct{})
+					var shoulderVerts [][3]float64
+					shoulderTris := 0
+					minEdge := math.Inf(1)
+					for _, tri := range tris {
+						cx := (float64(tri[0][0]) + float64(tri[1][0]) + float64(tri[2][0])) / 3.0
+						cy := (float64(tri[0][1]) + float64(tri[1][1]) + float64(tri[2][1])) / 3.0
+						cz := (float64(tri[0][2]) + float64(tri[1][2]) + float64(tri[2][2])) / 3.0
+						if cx < 19.5 || cx > 21.5 || math.Abs(cy) < 19.0 || math.Abs(cy) > 20.5 || math.Abs(cz) < 7.8 || math.Abs(cz) > 9.5 {
+							continue
+						}
+						shoulderTris++
+						ks := [3]vKey{normF32Key(tri[0]), normF32Key(tri[1]), normF32Key(tri[2])}
+						var p [3][3]float64
+						for k := range 3 {
+							p[k] = [3]float64{float64(tri[k][0]), float64(tri[k][1]), float64(tri[k][2])}
+							if _, ok := seenV[ks[k]]; !ok {
+								seenV[ks[k]] = struct{}{}
+								shoulderVerts = append(shoulderVerts, p[k])
+							}
+						}
+						ab := [3]float64{p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]}
+						ac := [3]float64{p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]}
+						n := [3]float64{ab[1]*ac[2] - ab[2]*ac[1], ab[2]*ac[0] - ab[0]*ac[2], ab[0]*ac[1] - ab[1]*ac[0]}
+						nl := math.Sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2])
+						if nl > 0 {
+							nu := [3]float64{n[0] / nl, n[1] / nl, n[2] / nl}
+							for k := range 3 {
+								pa, pb := p[k], p[(k+1)%3]
+								el := math.Sqrt((pa[0]-pb[0])*(pa[0]-pb[0]) + (pa[1]-pb[1])*(pa[1]-pb[1]) + (pa[2]-pb[2])*(pa[2]-pb[2]))
+								if el < minEdge {
+									minEdge = el
+								}
+								a, b := ks[k], ks[(k+1)%3]
+								if lessKey(b, a) {
+									a, b = b, a
+								}
+								edgeNorms[eKey{a, b}] = append(edgeNorms[eKey{a, b}], nu)
+							}
+						}
+					}
+					require.True(t, shoulderTris > 0, "conrod_d7_rod: expected triangles in big-end shoulder region")
+					assert.True(t, minEdge >= 0.05, "conrod_d7_rod: wall-crowded shoulder edge %.5f mm < 0.05 mm", minEdge)
+					maxDih := 0.0
+					for _, ns := range edgeNorms {
+						if len(ns) == 2 {
+							cosD := math.Max(-1, math.Min(1, ns[0][0]*ns[1][0]+ns[0][1]*ns[1][1]+ns[0][2]*ns[1][2]))
+							if dih := math.Acos(cosD) * 180 / math.Pi; dih > maxDih {
+								maxDih = dih
+							}
+						}
+					}
+					assert.True(t, maxDih <= 28.0, "conrod_d7_rod: shoulder boxy-dimple dihedral spike %.2f° > 28°", maxDih)
+
+					sGroups, sErr := ev.EvalGsl(context.Background(), nil, conrodCode, "", []string{spec.expr}, shoulderVerts)
+					require.NoError(t, sErr, "conrod_d7_rod: EvalGsl shoulder vertices")
+					maxSurfErr := 0.0
+					for _, s := range sGroups[0].Samples[0] {
+						gn := math.Sqrt(float64(s.Dx)*float64(s.Dx) + float64(s.Dy)*float64(s.Dy) + float64(s.Dz)*float64(s.Dz))
+						if gn > 1e-6 && !math.IsNaN(gn) {
+							if de := math.Abs(float64(s.Value)) / gn; de > maxSurfErr {
+								maxSurfErr = de
+							}
+						}
+					}
+					assert.True(t, maxSurfErr <= 0.005, "conrod_d7_rod: shoulder vertex off-surface step %.5f mm > 0.005 mm", maxSurfErr)
+				}
 			}
 			assert.Equal(t, len(wantBodies), len(seen), "expected both rod.stl and cap.stl in conrod.zip")
 		})
 	}
+}
+
+// Issue #20 (R5): clipped --bbox on a multi-sheet corner geometry must not
+// panic when an unflagged multi-sheet neighbor has a second sheet whose edges
+// all lie on the outer bbox boundary.
+func TestRun_STL_CertifiedMDC_ClippedBBoxMultiSheet(t *testing.T) {
+	tmp := t.TempDir()
+	gslPath := filepath.Join(tmp, "clipped_multisheet.gsl")
+	gslSrc := `
+cornerSheet = length(p - [8, 8, 8]) - 0.8;
+s1 = length(p - [6, 6, 6]) - 0.9;
+s2 = length(p - [4, 8, 8]) - 0.9;
+s3 = length(p - [4, 6, 6]) - 0.9;
+wedge = max((p.x - 6.8) * 0.043619 + (p.y - 6.1) * 0.999048,
+            (p.x - 6.8) * 0.043619 - (p.y - 6.1) * 0.999048,
+            2.0 - p.x,
+            abs(p.z - 6.1) - 0.9);
+return min(wedge, cornerSheet, s1, s2, s3);
+`
+	require.NoError(t, os.WriteFile(gslPath, []byte(gslSrc), 0o644))
+	tris := meshedWithAlgo(t, "certified-mdc", gslPath, "--subdivision", "3", "--bbox=-8,-8,-8,8,8,8")
+	require.True(t, len(tris) > 0, "clipped_multisheet: expected non-empty mesh")
+	topo := inspectSTL(tris)
+	assert.Equal(t, 0, topo.nonManifoldEdges, "clipped_multisheet: non-manifold edges")
+	assert.Equal(t, 0, topo.flippedEdges, "clipped_multisheet: flipped edges")
+	assert.Equal(t, 0, topo.collapsedTris, "clipped_multisheet: collapsed tris")
+	assert.Empty(t, meshcheck.Crossings(tris), "clipped_multisheet: crossings")
 }
