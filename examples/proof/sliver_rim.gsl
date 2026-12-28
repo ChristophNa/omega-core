@@ -1,0 +1,24 @@
+// Minimal meshing repro 1: Counterbore sliver + sharp curved rim.
+//
+// Isolated from examples/mechanical/conrod.gsl (bolt seat). A cylindrical eye
+// (R = 28 mm) is blended into a flat boss face (x = 13 mm) with a 3 mm round
+// and cut by a counterbore (R = 6.6 mm) starting flush at x = 13 mm.
+//
+// Tests two critical behaviors simultaneously (see doc/meshing/DESIGN.md):
+//   1. A sharp 90-degree curved intersection rim between the counterbore and
+//      the flat boss face x = 13 mm (must stay crisp, not chamfered/sawtoothed).
+//   2. A ~0.35 mm crescent sliver of the 3 mm round thinning smoothly to zero
+//      under the rim (scale-invariant knife edge where Dual Contouring QEF
+//      extrapolation folds and self-intersects at every octree depth).
+//
+// Recommended tight cubic bbox: 2,14,-13,28,40,13 (26 mm cube; depth 6 = 0.41 mm).
+@scene(40, 5)
+
+eye  = length([p.x, p.y]) - 28.0;
+boss = max(abs(p.x) - 13.0, abs(p.y) - 32.6);
+slab = max(unionRound(eye, boss, 3.0), abs(p.z) - 11.0);
+seat = max(length([p.y - 26.4, p.z]) - 6.6, 13.0 - p.x);
+
+// Isolate the local ~16 x 17 x 22 mm corner around the counterbore rim.
+crop = max(4.0 - p.x, 16.0 - p.y);
+return max(slab, -seat, crop);

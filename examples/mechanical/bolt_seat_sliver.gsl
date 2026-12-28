@@ -1,0 +1,42 @@
+@scene(100, 10)
+
+// The conrod's bolt seat, with its trouble made big enough to see (issue #2).
+//
+// A disc (the eye) and a block (the boss) are joined by a round, made into a
+// 22 mm slab, and a counterbore (the bolt seat) is cut into the boss's end
+// face x = 13, along x.
+//
+// The eye and the round reach past x = 13. The counterbore removes them only
+// inside its own radius, so outside the bore a piece of them stays on the
+// face. Toward the point where the round runs smoothly into the face it gets
+// thinner, down to zero: a knife edge. No mesher can draw that edge with cells
+// larger than the piece is thick, and there it folds the mesh.
+//
+// In the conrod the bolt sits at y = 26.4, near that point, so the piece left
+// is at most 0.35 mm thick there: too thin to see. Here the bolt sits at
+// y = 22, which makes it 4 mm thick at the bore's middle; it still thins to
+// zero at y = 28, inside the bore.
+//
+// Try the sliders:
+//   seatStart < 0  the counterbore starts inside the boss: the piece is cut
+//                  away and the face is clean. This is the fix.
+//   seatStart = 0  the counterbore starts on the face: the piece thins to a
+//                  knife edge where the round meets the face (the conrod).
+//   seatY          26.4 is the conrod's bolt position.
+
+@range(18, 30) seatY = 22.0;    // the bolt's axis, along x; the conrod has 26.4
+@range(-3, 3) seatStart = 0.0;  // where the counterbore starts, from the boss face
+@range(3, 10) seatR = 6.6;      // the counterbore's radius
+@range(0.5, 10) roundR = 3.0;   // the round between eye and boss
+
+eyeR = 28.0;
+bossX = 13.0;       // the boss's end face
+bossY = 32.6;
+halfThick = 11.0;
+
+eye = length([p.x, p.y]) - eyeR;
+boss = max(abs(p.x) - bossX, abs(p.y) - bossY);
+slab = max(unionRound(eye, boss, roundR), abs(p.z) - halfThick);
+seat = max(length([p.y - seatY, p.z]) - seatR, bossX + seatStart - p.x);
+bigEnd = max(slab, -seat);
+return bigEnd;

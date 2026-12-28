@@ -1,0 +1,33 @@
+// Minimal meshing repro 2: Conrod inner step-fillet + sharp rounded pocket corner.
+//
+// Isolated from examples/mechanical/conrod.gsl. Captures the transition where:
+//   1. bigEnd (z = +-11 mm, R = 28 mm) steps down to plate (z = +-7 mm) via a
+//      3.0 mm step fillet,
+//   2. leaving a ~1 mm flat land at z = +-7 mm immediately before the rounded
+//      shank pocket (corner radius 2.0 mm, floor z = +-2 mm, sharp 90-degree
+//      top rim at z = +-7 mm).
+//
+// Tests smooth fillet shading, razor-sharp 90-degree pocket rims, and zero
+// self-intersections at the tight transition (see doc/meshing/DESIGN.md).
+//
+// Recommended cubic bboxes:
+//   - 8,-26,-26,60,26,26 (52 mm cube; depth 6 = 0.81 mm cell)
+//   - 0,-35,-35,70,35,35 (70 mm cube; depth 6 = 1.09 mm cell, matches conrod d7)
+@scene(60, 5)
+
+bigEye  = circleXY([0, 0], 28.0);
+shank   = abs(p.y) - (13.0 - (p.x / 120.0) * 4.0);
+outline = unionRound(bigEye, shank, 10.0);
+
+plate  = extrude(outline, -7.0, 7.0, intersectRound(1.0));
+bigEnd = extrude(bigEye, -11.0, 11.0, intersectRound(1.0));
+blank  = max(unionRound(plate, bigEnd, 3.0), outline);
+
+pockets = intersectRound([
+  shank + 4.0,
+  4.0 - bigEye,
+  2.0 - abs(p.z)], 2.0);
+
+// Isolate the local 30 x 46 x 22 mm region covering step fillet and pocket corner.
+crop = max(16.0 - p.x, p.x - 46.0);
+return max(blank, -pockets, crop);
