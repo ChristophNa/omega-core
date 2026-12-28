@@ -191,41 +191,49 @@ pub fn mesh_certified_mdc_with_stats<F: Function + RenderHints + Clone>(
             return None;
         }
 
-        // Gather all leaf cells implicated in any defect.
+        // Gather implicated leaf cells per defect item:
+        // - If a defect (e.g., a 2:1 transition fold on a smooth curved region)
+        //   has ANY owner below `d_max`, refine those `< d_max` owners FIRST
+        //   without prematurely flagging their `d_max` co-owners for Stage 2
+        //   Ju & Udeshi splitting.
+        // - Only defects whose owners are ALL already at `d_max` (or when
+        //   refinement makes no progress) are escalated to `flagged_cells`.
         let mut defect_cells: HashSet<usize> = HashSet::new();
+        let mut refinable_set: HashSet<usize> = HashSet::new();
+        let mut flag_ready_cells: HashSet<usize> = HashSet::new();
+        let mut record_defect = |owners_a: &[usize], owners_b: &[usize]| {
+            let mut has_refinable = false;
+            for &cid in owners_a.iter().chain(owners_b.iter()) {
+                defect_cells.insert(cid);
+                if cid < tree.nodes.len() && tree.nodes[cid].depth < tree.d_max
+                {
+                    refinable_set.insert(cid);
+                    has_refinable = true;
+                }
+            }
+            if !has_refinable {
+                for &cid in owners_a.iter().chain(owners_b.iter()) {
+                    flag_ready_cells.insert(cid);
+                }
+            }
+        };
+
         for &(a, b) in &last_pass.crossings {
-            for &cid in &last_pass.tri_owners[a] {
-                defect_cells.insert(cid);
-            }
-            for &cid in &last_pass.tri_owners[b] {
-                defect_cells.insert(cid);
-            }
+            record_defect(&last_pass.tri_owners[a], &last_pass.tri_owners[b]);
         }
         for &ti in &last_pass.collapsed_tris {
-            for &cid in &last_pass.tri_owners[ti] {
-                defect_cells.insert(cid);
-            }
+            record_defect(&last_pass.tri_owners[ti], &[]);
         }
         for &ti in &last_pass.bad_topo_tris {
-            for &cid in &last_pass.tri_owners[ti] {
-                defect_cells.insert(cid);
-            }
+            record_defect(&last_pass.tri_owners[ti], &[]);
         }
         for &ti in &last_pass.folded_tris {
-            for &cid in &last_pass.tri_owners[ti] {
-                defect_cells.insert(cid);
-            }
+            record_defect(&last_pass.tri_owners[ti], &[]);
         }
 
         // Step 2a: First attempt targeted local refinement (up to d_max) for
         // any implicated cell not yet at d_max.
-        let refinable: Vec<usize> = defect_cells
-            .iter()
-            .copied()
-            .filter(|&cid| {
-                cid < tree.nodes.len() && tree.nodes[cid].depth < tree.d_max
-            })
-            .collect();
+        let refinable: Vec<usize> = refinable_set.into_iter().collect();
 
         let mut progressed = false;
         if !refinable.is_empty() {
@@ -236,11 +244,17 @@ pub fn mesh_certified_mdc_with_stats<F: Function + RenderHints + Clone>(
             }
         }
 
-        // Step 2b: For any implicated cell already at d_max (or if refinement
-        // made no progress), add it to `flagged_cells` for Ju & Udeshi
-        // cell-contained splitting + visibility-kernel pullback.
+        // Step 2b: Escalate defects whose owners are ALL already at `d_max`
+        // (or all defect cells if refinement made no progress) to
+        // `flagged_cells` for Ju & Udeshi cell-contained splitting +
+        // visibility-kernel pullback.
         let mut added_flag = false;
-        for &cid in &defect_cells {
+        let to_flag = if progressed {
+            &flag_ready_cells
+        } else {
+            &defect_cells
+        };
+        for &cid in to_flag {
             if cid < tree.nodes.len()
                 && !matches!(tree.nodes[cid].kind, octree::NodeKind::Branch(_))
                 && (tree.nodes[cid].depth >= tree.d_max || !progressed)
@@ -488,6 +502,9 @@ pub fn verify_all_256_cube_configs() -> usize {
                         qef_rank: 0,
                         qef_clamped: false,
                         qef_rms: 0.0,
+                        min_normal_dot: 1.0,
+                        smooth_box_lo: [DEFAULT_QEF_CLAMP_EPS; 3],
+                        smooth_box_hi: [1.0 - DEFAULT_QEF_CLAMP_EPS; 3],
                     });
                 }
                 let leaf = octree::LeafData {
