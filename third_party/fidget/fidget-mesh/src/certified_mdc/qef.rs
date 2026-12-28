@@ -145,14 +145,24 @@ impl SharpQef {
     /// Solves the sharp-feature QEF clamped to `[eps, 1 - eps]^3`.
     pub fn solve(&self, eps: f64) -> SharpQefSolution {
         let eps = eps.clamp(1e-7, 0.49);
-        let lo = eps;
-        let hi = 1.0 - eps;
+        self.solve_in_box([eps; 3], [1.0 - eps; 3])
+    }
+
+    /// Solves the sharp-feature QEF clamped to the per-axis box
+    /// `[lo[0], hi[0]] × [lo[1], hi[1]] × [lo[2], hi[2]]` inside `[0, 1]^3`.
+    pub fn solve_in_box(&self, lo: [f64; 3], hi: [f64; 3]) -> SharpQefSolution {
+        let mut bx_lo = [0.0f64; 3];
+        let mut bx_hi = [1.0f64; 3];
+        for k in 0..3 {
+            bx_lo[k] = lo[k].clamp(1e-7, 1.0 - 2e-7);
+            bx_hi[k] = hi[k].clamp(bx_lo[k] + 1e-7, 1.0 - 1e-7);
+        }
 
         let m_arr = self.mass_point();
         let m = Vector3::new(
-            m_arr[0].clamp(lo, hi),
-            m_arr[1].clamp(lo, hi),
-            m_arr[2].clamp(lo, hi),
+            m_arr[0].clamp(bx_lo[0], bx_hi[0]),
+            m_arr[1].clamp(bx_lo[1], bx_hi[1]),
+            m_arr[2].clamp(bx_lo[2], bx_hi[2]),
         );
 
         if self.plane_count == 0 {
@@ -193,12 +203,12 @@ impl SharpQef {
         }
 
         let unconstrained = m + step;
-        let in_box = unconstrained.x >= lo
-            && unconstrained.x <= hi
-            && unconstrained.y >= lo
-            && unconstrained.y <= hi
-            && unconstrained.z >= lo
-            && unconstrained.z <= hi;
+        let in_box = unconstrained.x >= bx_lo[0]
+            && unconstrained.x <= bx_hi[0]
+            && unconstrained.y >= bx_lo[1]
+            && unconstrained.y <= bx_hi[1]
+            && unconstrained.z >= bx_lo[2]
+            && unconstrained.z <= bx_hi[2];
 
         if in_box && unconstrained.iter().all(|v| v.is_finite()) {
             return SharpQefSolution {
@@ -218,7 +228,7 @@ impl SharpQef {
             || unconstrained.z < -0.25
             || unconstrained.z > 1.25;
 
-        // Exact active-set minimization of regularized QEF over [lo, hi]^3:
+        // Exact active-set minimization of regularized QEF over [bx_lo, bx_hi]:
         // E_reg(x) = E(x) + reg * ||x - m||^2
         let reg = max_eval * 1e-4;
         let a_reg = self.ata + Matrix3::identity() * reg;
@@ -230,9 +240,9 @@ impl SharpQef {
         };
 
         let mut best_x = Vector3::new(
-            unconstrained.x.clamp(lo, hi),
-            unconstrained.y.clamp(lo, hi),
-            unconstrained.z.clamp(lo, hi),
+            unconstrained.x.clamp(bx_lo[0], bx_hi[0]),
+            unconstrained.y.clamp(bx_lo[1], bx_hi[1]),
+            unconstrained.z.clamp(bx_lo[2], bx_hi[2]),
         );
         if !best_x.iter().all(|v| v.is_finite()) {
             best_x = m;
@@ -240,18 +250,18 @@ impl SharpQef {
         let mut best_val = eval_reg(best_x);
 
         let mut consider = |cand: Vector3<f64>| {
-            if cand.x >= lo - 1e-12
-                && cand.x <= hi + 1e-12
-                && cand.y >= lo - 1e-12
-                && cand.y <= hi + 1e-12
-                && cand.z >= lo - 1e-12
-                && cand.z <= hi + 1e-12
+            if cand.x >= bx_lo[0] - 1e-12
+                && cand.x <= bx_hi[0] + 1e-12
+                && cand.y >= bx_lo[1] - 1e-12
+                && cand.y <= bx_hi[1] + 1e-12
+                && cand.z >= bx_lo[2] - 1e-12
+                && cand.z <= bx_hi[2] + 1e-12
                 && cand.iter().all(|v| v.is_finite())
             {
                 let c = Vector3::new(
-                    cand.x.clamp(lo, hi),
-                    cand.y.clamp(lo, hi),
-                    cand.z.clamp(lo, hi),
+                    cand.x.clamp(bx_lo[0], bx_hi[0]),
+                    cand.y.clamp(bx_lo[1], bx_hi[1]),
+                    cand.z.clamp(bx_lo[2], bx_hi[2]),
                 );
                 let v = eval_reg(c);
                 if v < best_val {
@@ -267,7 +277,7 @@ impl SharpQef {
             consider(lu.solve(&b_reg));
         }
 
-        // 6 faces of [lo, hi]^3: fix axis k to val in {lo, hi}, solve 2x2 SPD.
+        // 6 faces of [bx_lo, bx_hi]: fix axis k to val in {bx_lo[k], bx_hi[k]}, solve 2x2 SPD.
         for k in 0..3 {
             let u = (k + 1) % 3;
             let v = (k + 2) % 3;
@@ -278,7 +288,7 @@ impl SharpQef {
                 a_reg[(v, v)],
             );
             if let Some(chol) = a2.cholesky() {
-                for &fixed in &[lo, hi] {
+                for &fixed in &[bx_lo[k], bx_hi[k]] {
                     let rhs2 = Vector2::new(
                         b_reg[u] - a_reg[(u, k)] * fixed,
                         b_reg[v] - a_reg[(v, k)] * fixed,
@@ -293,18 +303,18 @@ impl SharpQef {
             }
         }
 
-        // 12 edges of [lo, hi]^3: fix two axes, solve 1D linear optimum.
+        // 12 edges of [bx_lo, bx_hi]: fix two axes, solve 1D linear optimum.
         for free in 0..3 {
             let f1 = (free + 1) % 3;
             let f2 = (free + 2) % 3;
             let diag = a_reg[(free, free)];
             if diag > 1e-15 {
-                for &v1 in &[lo, hi] {
-                    for &v2 in &[lo, hi] {
+                for &v1 in &[bx_lo[f1], bx_hi[f1]] {
+                    for &v2 in &[bx_lo[f2], bx_hi[f2]] {
                         let rhs1 = b_reg[free]
                             - a_reg[(free, f1)] * v1
                             - a_reg[(free, f2)] * v2;
-                        let t = (rhs1 / diag).clamp(lo, hi);
+                        let t = (rhs1 / diag).clamp(bx_lo[free], bx_hi[free]);
                         let mut p = Vector3::zeros();
                         p[free] = t;
                         p[f1] = v1;
@@ -315,10 +325,10 @@ impl SharpQef {
             }
         }
 
-        // 8 corners of [lo, hi]^3.
-        for cx in [lo, hi] {
-            for cy in [lo, hi] {
-                for cz in [lo, hi] {
+        // 8 corners of [bx_lo, bx_hi].
+        for cx in [bx_lo[0], bx_hi[0]] {
+            for cy in [bx_lo[1], bx_hi[1]] {
+                for cz in [bx_lo[2], bx_hi[2]] {
                     consider(Vector3::new(cx, cy, cz));
                 }
             }

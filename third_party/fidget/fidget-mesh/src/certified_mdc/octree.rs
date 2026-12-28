@@ -59,6 +59,12 @@ pub const DEFAULT_SURF_ERR_REFINE_THRESHOLD: f64 = 0.055;
 /// edge-local units) so crossings stay strictly interior to their edge.
 pub const EDGE_CROSSING_EPS: f64 = 1e-4;
 
+/// Interior wall margin in cell-local `[0, 1]^3` units applied to smooth/curved
+/// (non-crease) cells on faces crossed by the sheet, preventing adjacent
+/// smooth-surface vertices from crowding within `1e-4` of a shared cell face
+/// while keeping `qef_eps = 1e-4` untouched for genuine sharp creases/corners.
+pub(crate) const SMOOTH_WALL_MARGIN: f64 = 0.02;
+
 /// Number of bisection steps for edge-crossing root finding in `f64`.
 const EDGE_BISECT_ITERS: usize = 16;
 
@@ -403,6 +409,16 @@ pub(crate) struct SheetComponent {
     pub(crate) qef_clamped: bool,
     /// Dimensionless RMS plane residual from the sharp QEF solver.
     pub(crate) qef_rms: f64,
+    /// Minimum pairwise dot product among valid unit edge-crossing normals on
+    /// this sheet (`1.0` if fewer than 2 valid normals). Used to distinguish
+    /// smooth/curved regions from genuine sharp CAD creases.
+    pub(crate) min_normal_dot: f64,
+    /// Per-axis feasible interior bounds `[smooth_box_lo, smooth_box_hi]` in
+    /// cell-local `[0, 1]^3` coordinates for smooth/curved QEF clamping and
+    /// Newton projection (applies [`SMOOTH_WALL_MARGIN`] only on cell faces
+    /// actually crossed by this sheet and scaled down on tiny corner clips).
+    pub(crate) smooth_box_lo: [f64; 3],
+    pub(crate) smooth_box_hi: [f64; 3],
 }
 
 /// Per-leaf geometry and topology data.
@@ -1383,6 +1399,8 @@ impl AdaptiveOctree {
             depth: u8,
             coord: [u32; 3],
             pos: [f64; 3],
+            lo: [f64; 3],
+            hi: [f64; 3],
             cur_f: f64,
             cur_grad: [f64; 3],
             cur_gnorm: f64,
@@ -1391,8 +1409,8 @@ impl AdaptiveOctree {
         }
 
         let eps = self.qef_eps.clamp(1e-7, 0.49);
-        let lo = eps;
-        let hi = 1.0 - eps;
+        let default_lo = [eps; 3];
+        let default_hi = [1.0 - eps; 3];
 
         let mut entries = Vec::with_capacity(leaf_ids.len());
         let mut xs = Vec::with_capacity(leaf_ids.len());
@@ -1420,6 +1438,8 @@ impl AdaptiveOctree {
                     depth,
                     coord,
                     pos: sheet.local_pos,
+                    lo: default_lo,
+                    hi: default_hi,
                     cur_f: 0.0,
                     cur_grad: [0.0; 3],
                     cur_gnorm: 0.0,
@@ -1445,7 +1465,8 @@ impl AdaptiveOctree {
         }
 
         let mut any_active = false;
-        for (entry, g) in entries.iter_mut().zip(init_grads.iter()) {
+        let mut pre_clamped_indices: Vec<usize> = Vec::new();
+        for (ei, (entry, g)) in entries.iter_mut().zip(init_grads.iter()).enumerate() {
             let gn = ((g.dx as f64).powi(2)
                 + (g.dy as f64).powi(2)
                 + (g.dz as f64).powi(2))
@@ -1468,17 +1489,85 @@ impl AdaptiveOctree {
                 // tightly on f = 0; project smooth/curved or clamped vertices
                 // that drifted off the zero level set.
                 let is_tight_sharp_crease = sh.qef_rank >= 2
+                    && sh.min_normal_dot <= 0.906_307_787 // genuine crease (>= 25°)
                     && !sh.qef_clamped
                     && sh.qef_rms < 0.005
                     && surf_err_cells < 0.01;
-                if !is_tight_sharp_crease && surf_err_cells > 0.002 {
+                // Apply smooth interior wall margins on smooth/curved cells
+                // (rank <= 1, gentle normal spread < 25°, or smooth curved
+                // rounds with normal spread < 48° whose QEF clamped or
+                // overshot f = 0). Genuine sharp creases keep [eps, 1-eps]^3.
+                let use_smooth_box = (sh.qef_rank <= 1
+                    && sh.min_normal_dot > 0.707_106_781) // not antiparallel sliver/wedge
+                    || sh.min_normal_dot > 0.906_307_787 // cos(25°)
+                    || (sh.min_normal_dot > 0.669_130_606 // cos(48°)
+                        && (sh.qef_clamped || surf_err_cells > 0.01));
+                if use_smooth_box {
+                    entry.lo = sh.smooth_box_lo;
+                    entry.hi = sh.smooth_box_hi;
+                }
+
+                let clamped_pos = [
+                    entry.pos[0].clamp(entry.lo[0], entry.hi[0]),
+                    entry.pos[1].clamp(entry.lo[1], entry.hi[1]),
+                    entry.pos[2].clamp(entry.lo[2], entry.hi[2]),
+                ];
+                let moved_to_box = clamped_pos != entry.pos;
+                if moved_to_box {
+                    entry.pos = clamped_pos;
+                    pre_clamped_indices.push(ei);
+                }
+
+                if (!is_tight_sharp_crease && surf_err_cells > 0.002)
+                    || moved_to_box
+                {
                     entry.active = true;
                     any_active = true;
                 }
             }
         }
 
-        // Up to 3 vectorized damped cell-clamped Newton iterations onto f = 0.
+        // Refresh f and ∇f for any smooth-round vertices pulled inward from a
+        // shared cell wall before running damped Newton projection onto f = 0.
+        if !pre_clamped_indices.is_empty() {
+            let mut pxs = Vec::with_capacity(pre_clamped_indices.len());
+            let mut pys = Vec::with_capacity(pre_clamped_indices.len());
+            let mut pzs = Vec::with_capacity(pre_clamped_indices.len());
+            for &ei in &pre_clamped_indices {
+                let entry = &entries[ei];
+                let c = IsotropicTransform::cell_local_to_canon(
+                    entry.depth,
+                    entry.coord,
+                    entry.pos,
+                );
+                pxs.push(c[0]);
+                pys.push(c[1]);
+                pzs.push(c[2]);
+            }
+            let mut pgrads = Vec::with_capacity(pre_clamped_indices.len());
+            for start in (0..pre_clamped_indices.len()).step_by(CHUNK) {
+                let end = (start + CHUNK).min(pre_clamped_indices.len());
+                pgrads.extend(feval.eval_grads(
+                    &pxs[start..end],
+                    &pys[start..end],
+                    &pzs[start..end],
+                ));
+            }
+            for (&ei, g) in pre_clamped_indices.iter().zip(pgrads.iter()) {
+                let gn = ((g.dx as f64).powi(2)
+                    + (g.dy as f64).powi(2)
+                    + (g.dz as f64).powi(2))
+                .sqrt();
+                if g.v.is_finite() && gn.is_finite() && gn > 1e-12 {
+                    let entry = &mut entries[ei];
+                    entry.cur_f = g.v as f64;
+                    entry.cur_grad = [g.dx as f64, g.dy as f64, g.dz as f64];
+                    entry.cur_gnorm = gn;
+                }
+            }
+        }
+
+        // Up to 4 vectorized damped cell-clamped Newton iterations onto f = 0.
         if any_active {
             let mut active_indices: Vec<usize> = Vec::new();
             let mut cand_pos: Vec<[f64; 3]> = Vec::new();
@@ -1486,7 +1575,7 @@ impl AdaptiveOctree {
             let mut cys: Vec<f32> = Vec::new();
             let mut czs: Vec<f32> = Vec::new();
 
-            for _iter in 0..3 {
+            for _iter in 0..4 {
                 active_indices.clear();
                 cand_pos.clear();
                 cxs.clear();
@@ -1498,18 +1587,32 @@ impl AdaptiveOctree {
                         continue;
                     }
                     let canon_h = 2.0 / ((1u64 << entry.depth) as f64);
-                    let gn2 = entry.cur_gnorm * entry.cur_gnorm;
+                    // Project gradient onto the feasible tangent cone when
+                    // sitting on a box wall so Newton slides cleanly along the
+                    // margin face onto f = 0 instead of stalling into the wall.
+                    let mut pg = entry.cur_grad;
+                    for k in 0..3 {
+                        let step_sign = -entry.cur_f * pg[k];
+                        if (entry.pos[k] <= entry.lo[k] + 1e-12
+                            && step_sign < 0.0)
+                            || (entry.pos[k] >= entry.hi[k] - 1e-12
+                                && step_sign > 0.0)
+                        {
+                            pg[k] = 0.0;
+                        }
+                    }
+                    let gn2 = pg[0] * pg[0] + pg[1] * pg[1] + pg[2] * pg[2];
                     if !(gn2 > 1e-24) {
                         continue;
                     }
                     // Step in cell-local [0, 1]^3 units:
-                    // delta_canon = -(f / |∇_canon f|^2) * ∇_canon f
+                    // delta_canon = -(f / |∇_proj f|^2) * ∇_proj f
                     // delta_local = delta_canon / canon_h
                     let scale = -entry.damp * entry.cur_f / (gn2 * canon_h);
                     let mut dl = [
-                        entry.cur_grad[0] * scale,
-                        entry.cur_grad[1] * scale,
-                        entry.cur_grad[2] * scale,
+                        pg[0] * scale,
+                        pg[1] * scale,
+                        pg[2] * scale,
                     ];
                     let dl_norm =
                         (dl[0] * dl[0] + dl[1] * dl[1] + dl[2] * dl[2]).sqrt();
@@ -1523,9 +1626,9 @@ impl AdaptiveOctree {
                         dl[2] *= s;
                     }
                     let np = [
-                        (entry.pos[0] + dl[0]).clamp(lo, hi),
-                        (entry.pos[1] + dl[1]).clamp(lo, hi),
-                        (entry.pos[2] + dl[2]).clamp(lo, hi),
+                        (entry.pos[0] + dl[0]).clamp(entry.lo[0], entry.hi[0]),
+                        (entry.pos[1] + dl[1]).clamp(entry.lo[1], entry.hi[1]),
+                        (entry.pos[2] + dl[2]).clamp(entry.lo[2], entry.hi[2]),
                     ];
                     let moved = ((np[0] - entry.pos[0]).powi(2)
                         + (np[1] - entry.pos[1]).powi(2)
@@ -1713,8 +1816,14 @@ impl AdaptiveOctree {
             }
             debug_assert_eq!(cur, start_e);
 
-            // Accumulate sharp QEF in cell-local [0, 1]^3 coordinates.
+            // Accumulate sharp QEF in cell-local [0, 1]^3 coordinates, plus
+            // normal spread and face-crossing span for smooth-wall margins.
             let mut qef = SharpQef::new();
+            let mut unit_norms = ArrayVec::<[f64; 3], 12>::new();
+            let mut cross_min = [1.0f64; 3];
+            let mut cross_max = [0.0f64; 3];
+            let mut touches_lo = [false; 3];
+            let mut touches_hi = [false; 3];
             for &e in &loop_edges {
                 let ek = self.edge_key(depth, coord, e);
                 let ec = self.edges.get(&ek).unwrap();
@@ -1722,8 +1831,78 @@ impl AdaptiveOctree {
                 // Because the cell is isotropic cubic, canonical gradients
                 // have the exact same direction as cell-local normals!
                 qef.add_plane(local_p, ec.normal);
+
+                let ax = (e / 4) as usize;
+                for k in 0..3 {
+                    cross_min[k] = cross_min[k].min(local_p[k]);
+                    cross_max[k] = cross_max[k].max(local_p[k]);
+                    if k != ax {
+                        if local_p[k] <= 0.5 {
+                            touches_lo[k] = true;
+                        } else {
+                            touches_hi[k] = true;
+                        }
+                    }
+                }
+                let nl = (ec.normal[0] * ec.normal[0]
+                    + ec.normal[1] * ec.normal[1]
+                    + ec.normal[2] * ec.normal[2])
+                    .sqrt();
+                if nl > 1e-12 && nl.is_finite() {
+                    unit_norms.push([
+                        ec.normal[0] / nl,
+                        ec.normal[1] / nl,
+                        ec.normal[2] / nl,
+                    ]);
+                }
             }
-            let sol = qef.solve(self.qef_eps);
+
+            let mut min_normal_dot = 1.0f64;
+            for i in 0..unit_norms.len() {
+                for j in (i + 1)..unit_norms.len() {
+                    let d = unit_norms[i][0] * unit_norms[j][0]
+                        + unit_norms[i][1] * unit_norms[j][1]
+                        + unit_norms[i][2] * unit_norms[j][2];
+                    if d < min_normal_dot {
+                        min_normal_dot = d;
+                    }
+                }
+            }
+
+            let eps = self.qef_eps.clamp(1e-7, 0.49);
+            let mut smooth_box_lo = [eps; 3];
+            let mut smooth_box_hi = [1.0 - eps; 3];
+            for k in 0..3 {
+                if touches_lo[k] {
+                    let m = SMOOTH_WALL_MARGIN.min(0.25 * cross_max[k]).max(eps);
+                    smooth_box_lo[k] = m;
+                }
+                if touches_hi[k] {
+                    let m = SMOOTH_WALL_MARGIN
+                        .min(0.25 * (1.0 - cross_min[k]))
+                        .max(eps);
+                    smooth_box_hi[k] = 1.0 - m;
+                }
+                if smooth_box_lo[k] >= smooth_box_hi[k] - 1e-6 {
+                    smooth_box_lo[k] = eps;
+                    smooth_box_hi[k] = 1.0 - eps;
+                }
+            }
+
+            let sol_raw = qef.solve(self.qef_eps);
+            // Smooth/curved non-crease cells use the smooth interior box so
+            // QEF clamping cannot slam adjacent smooth vertices to 1e-4 of a
+            // shared cell wall. Genuine sharp creases (rank >= 2 with sharp
+            // normal angle) keep qef_eps = 1e-4 untouched.
+            let is_smooth_qef = (sol_raw.rank <= 1
+                && min_normal_dot > 0.707_106_781) // not antiparallel sliver/wedge
+                || min_normal_dot > 0.906_307_787 // cos(25°)
+                || (sol_raw.clamped && min_normal_dot > 0.707_106_781); // cos(45°)
+            let sol = if is_smooth_qef {
+                qef.solve_in_box(smooth_box_lo, smooth_box_hi)
+            } else {
+                sol_raw
+            };
             let world_pos_f32 =
                 self.transform.cell_local_to_world_f32(depth, coord, sol.pos);
 
@@ -1738,6 +1917,9 @@ impl AdaptiveOctree {
                 qef_rank: sol.rank,
                 qef_clamped: sol.clamped,
                 qef_rms: sol.rms_residual,
+                min_normal_dot,
+                smooth_box_lo,
+                smooth_box_hi,
             });
         }
 

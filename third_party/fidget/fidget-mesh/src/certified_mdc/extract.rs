@@ -43,6 +43,24 @@ use std::collections::{HashMap, HashSet};
 /// Cosine threshold for the isolated-fold dihedral check (`cos(95°)`).
 const FOLD_DIHEDRAL_COS: f64 = -0.087_155_742_747_658_17;
 
+/// Cosine threshold for smooth-region triangle normal tilt off `∇f(centroid)`
+/// (`cos(60°) = 0.5`).
+const SMOOTH_TILT_COS: f64 = 0.5;
+
+/// Cosine threshold for surrounding gradient consistency (`cos(40°)`). A
+/// triangle with `n_tri · unit_grad(centroid) < 0.5` is only flagged as a
+/// smooth-region dent when its 3 vertex gradients and edge-adjacent neighbor
+/// centroid gradients all agree with `∇f(centroid)` within `40°` (excluding
+/// genuine sharp CAD creases such as 90° rims or 45° chamfers).
+const SMOOTH_GRAD_CONSIST_COS: f64 = 0.766_044_443_118_978;
+
+/// Cosine threshold for classifying a sheet/cell as smooth (`cos(48°)`),
+/// shared across smooth-tilt detection (`find_sdf_normal_defects`) and both
+/// Stage 2 resolvers (`solve_cell_visibility_vertices` and
+/// `optimize_flagged_cells_for_folds`), matching `octree.rs`'s curved-round
+/// threshold so every smooth-tilted cell is consistently optimized as smooth.
+const SMOOTH_SHEET_NORMAL_COS: f64 = 0.669_130_606_228_894_8;
+
 /// Maximum boundary vertices per sheet loop inside a cell (up to 12 edge
 /// crossings plus up to 6 demand-split 2D face vertices).
 pub(crate) type CellLoopPts = ArrayVec<[f32; 3], 24>;
@@ -396,6 +414,7 @@ enum ConeValidityTier {
 fn cell_cones_valid_tier<F: Function + RenderHints + Clone>(
     loops_pts: &[CellLoopPts],
     vs_f32: &[[f32; 3]],
+    smooth_sheets: &[bool],
     tier: ConeValidityTier,
     feval: Option<&mut FieldEval<'_, F>>,
     transform: &IsotropicTransform,
@@ -414,10 +433,12 @@ fn cell_cones_valid_tier<F: Function + RenderHints + Clone>(
     let mut ys = ArrayVec::<f32, 32>::new();
     let mut zs = ArrayVec::<f32, 32>::new();
     let mut unit_normals = ArrayVec::<[f64; 3], 32>::new();
+    let mut tri_is_smooth = ArrayVec::<bool, 32>::new();
     let mut loop_ranges = ArrayVec::<(usize, usize), 4>::new();
 
     for (sheet_idx, loop_pts) in loops_pts.iter().enumerate() {
         let v = vs_f32[sheet_idx];
+        let is_sm = smooth_sheets.get(sheet_idx).copied().unwrap_or(false);
         let m = loop_pts.len();
         let start = unit_normals.len();
         for i in 0..m {
@@ -457,6 +478,7 @@ fn cell_cones_valid_tier<F: Function + RenderHints + Clone>(
                 return false;
             }
             unit_normals.push([nx / nlen, ny / nlen, nz / nlen]);
+            tri_is_smooth.push(is_sm);
         }
         loop_ranges.push((start, m));
     }
@@ -484,15 +506,10 @@ fn cell_cones_valid_tier<F: Function + RenderHints + Clone>(
         }
     }
 
-    let min_cos = match tier {
-        ConeValidityTier::StrictNoFold => 0.20,
-        ConeValidityTier::PositiveMargin => 0.05,
-        ConeValidityTier::OutwardOnly => 0.0,
-        ConeValidityTier::GeometricOnly => unreachable!(),
-    };
-
     let grads = feval.eval_grads(&xs, &ys, &zs);
-    for (n, g) in unit_normals.iter().zip(grads.iter()) {
+    for ((n, &is_sm), g) in
+        unit_normals.iter().zip(tri_is_smooth.iter()).zip(grads.iter())
+    {
         if !g.dx.is_finite() || !g.dy.is_finite() || !g.dz.is_finite() {
             continue;
         }
@@ -501,6 +518,18 @@ fn cell_cones_valid_tier<F: Function + RenderHints + Clone>(
         if !(gnorm > 1e-6) || !gnorm.is_finite() {
             continue;
         }
+        let min_cos = match tier {
+            ConeValidityTier::StrictNoFold => {
+                if is_sm {
+                    SMOOTH_TILT_COS
+                } else {
+                    0.20
+                }
+            }
+            ConeValidityTier::PositiveMargin => 0.05,
+            ConeValidityTier::OutwardOnly => 0.0,
+            ConeValidityTier::GeometricOnly => unreachable!(),
+        };
         let dot_unit =
             (n[0] * gw[0] + n[1] * gw[1] + n[2] * gw[2]) / gnorm;
         if !(dot_unit > min_cos) {
@@ -603,8 +632,10 @@ pub(crate) fn solve_cell_visibility_vertices<F: Function + RenderHints + Clone>(
     let mut qef_f32s = ArrayVec::<[f32; 3], 4>::new();
     let mut centroids_local = ArrayVec::<[f64; 3], 4>::new();
     let mut avg_normals = ArrayVec::<[f64; 3], 4>::new();
+    let mut smooth_sheets = ArrayVec::<bool, 4>::new();
 
     for sheet in &leaf.sheets {
+        smooth_sheets.push(sheet.min_normal_dot >= SMOOTH_SHEET_NORMAL_COS);
         let mut sum = [0.0f64; 3];
         let mut nsum = [0.0f64; 3];
         for &e in &sheet.loop_edges {
@@ -638,6 +669,7 @@ pub(crate) fn solve_cell_visibility_vertices<F: Function + RenderHints + Clone>(
         cell_cones_valid_tier(
             &loops_f32,
             vs,
+            &smooth_sheets,
             tier,
             feval.as_deref_mut(),
             &octree.transform,
@@ -931,6 +963,26 @@ pub(crate) fn solve_cell_visibility_vertices<F: Function + RenderHints + Clone>(
             if check_valid(&cur_f32s, active_tier, &mut feval) {
                 best_local = safe_local;
                 best_f32 = safe_f32;
+            }
+        }
+        // Keep pulled-back Stage 2 vertices on smooth sheets tightly on f = 0
+        // inside the visibility kernel so Stage 2 does not indent smooth
+        // surfaces into boxy dimples. Leave sharp/acute-wedge sheets at their
+        // `0.92 * lo` safety backoff off the `max`/`min` gradient seam.
+        if smooth_sheets[r] {
+            if let Some(ev) = feval.as_deref_mut() {
+                let proj =
+                    newton_project_local(depth, coord, best_local, 1e-3, ev);
+                for &blend in &[1.0, 0.75, 0.5, 0.25] {
+                    let cand_local = lerp3(best_local, proj, blend);
+                    let cand_f32 = local_to_f32(cand_local);
+                    cur_f32s[r] = cand_f32;
+                    if check_valid(&cur_f32s, active_tier, &mut feval) {
+                        best_local = cand_local;
+                        best_f32 = cand_f32;
+                        break;
+                    }
+                }
             }
         }
         cur_locals[r] = best_local;
@@ -1301,15 +1353,18 @@ pub(crate) fn extract_and_audit<F: Function + RenderHints + Clone>(
 
     let (mut bad_topo_tris, mut isolated_fold_tris) =
         find_bad_topo_and_fold_tris(&mesh.vertices, &mesh.triangles);
-    let mut inverted_tris = find_sdf_inverted_tris(
+    let (mut inverted_tris, mut smooth_tilted_tris) = find_sdf_normal_defects(
+        octree,
+        &tri_owners,
         &mesh.vertices,
         &mesh.triangles,
-        &octree.transform,
         feval,
     );
 
     if !flagged_cells.is_empty()
-        && (!isolated_fold_tris.is_empty() || !inverted_tris.is_empty())
+        && (!isolated_fold_tris.is_empty()
+            || !inverted_tris.is_empty()
+            || !smooth_tilted_tris.is_empty())
     {
         let moved = optimize_flagged_cells_for_folds(
             octree,
@@ -1321,6 +1376,7 @@ pub(crate) fn extract_and_audit<F: Function + RenderHints + Clone>(
             &mut mesh,
             &isolated_fold_tris,
             &inverted_tris,
+            &smooth_tilted_tris,
             feval,
         );
         if moved > 0 {
@@ -1328,18 +1384,22 @@ pub(crate) fn extract_and_audit<F: Function + RenderHints + Clone>(
                 find_bad_topo_and_fold_tris(&mesh.vertices, &mesh.triangles);
             bad_topo_tris = bt;
             isolated_fold_tris = isf;
-            inverted_tris = find_sdf_inverted_tris(
+            let (inv, smt) = find_sdf_normal_defects(
+                octree,
+                &tri_owners,
                 &mesh.vertices,
                 &mesh.triangles,
-                &octree.transform,
                 feval,
             );
+            inverted_tris = inv;
+            smooth_tilted_tris = smt;
         }
     }
 
     // ------------------------------------------------------------------------
     // Exact Audit: crossings + f32 non-degeneracy + 2-manifold edge check +
-    // isolated folds (>95° vs >=2 edge neighbors) + SDF normal inversion.
+    // isolated folds (>95° vs >=2 edge neighbors) + SDF normal inversion +
+    // smooth-region >60° tilts off ∇f(centroid).
     // ------------------------------------------------------------------------
     let crossings = find_crossing_pairs(&mesh.vertices, &mesh.triangles);
     let mut collapsed_tris = Vec::new();
@@ -1367,11 +1427,13 @@ pub(crate) fn extract_and_audit<F: Function + RenderHints + Clone>(
     let mut folded_set: HashSet<usize> = HashSet::with_capacity(
         nonconvex_quad_tris.len()
             + isolated_fold_tris.len()
-            + inverted_tris.len(),
+            + inverted_tris.len()
+            + smooth_tilted_tris.len(),
     );
     folded_set.extend(nonconvex_quad_tris);
     folded_set.extend(isolated_fold_tris);
     folded_set.extend(inverted_tris);
+    folded_set.extend(smooth_tilted_tris);
     let mut folded_tris: Vec<usize> = folded_set.into_iter().collect();
     folded_tris.sort_unstable();
 
@@ -1492,14 +1554,38 @@ fn emit_clean_quad(
     let area0 = n0a.norm() + n0b.norm();
     let area1 = n1a.norm() + n1b.norm();
 
+    // Prevent picking a curved-quad chord diagonal that creates a severely
+    // tilted (>60°) bowed sliver when the opposite diagonal aligns cleanly
+    // with the quad normal (genuine 90° sharp creases have cos(45°) ≈ 0.707
+    // >= 0.5 and keep minimum-area selection untouched).
+    let avg_len = avg.norm();
+    let min_cos = |na: Vector3<f32>, nb: Vector3<f32>| -> f32 {
+        let la = na.norm();
+        let lb = nb.norm();
+        if !(avg_len > 0.0 && la > 0.0 && lb > 0.0) {
+            return -1.0;
+        }
+        let ca = na.dot(&avg) / (la * avg_len);
+        let cb = nb.dot(&avg) / (lb * avg_len);
+        ca.min(cb)
+    };
+    let cos0 = min_cos(n0a, n0b);
+    let cos1 = min_cos(n1a, n1b);
+
     let use_diag1 = if diag1_ok && !diag0_ok {
         true
     } else if diag0_ok && !diag1_ok {
         false
-    } else if fold1_ok && (!fold0_ok || area1 < area0) {
+    } else if fold1_ok && !fold0_ok {
         true
-    } else {
+    } else if fold0_ok && !fold1_ok {
         false
+    } else if cos0 < 0.5 && cos1 > cos0 + 0.15 {
+        true
+    } else if cos1 < 0.5 && cos0 > cos1 + 0.15 {
+        false
+    } else {
+        area1 < area0
     };
 
     if use_diag1 {
@@ -1598,19 +1684,28 @@ fn find_bad_topo_and_fold_tris(
     (out_topo, out_folds)
 }
 
-/// Evaluates `∇f` at every triangle centroid in batches and returns indices of
-/// triangles with `n_tri · ∇f(centroid) <= 0` (when `|∇f(centroid)| > 1e-6`).
-fn find_sdf_inverted_tris<F: Function + RenderHints + Clone>(
+/// Evaluates `∇f` at every triangle centroid in batches and returns:
+/// 1. `inverted`: triangles with `n_tri · unit_grad(centroid) <= 1e-3`
+///    (always flagged regardless of sharpness).
+/// 2. `smooth_tilted`: triangles tilted `> 60°` off `∇f(centroid)`
+///    (`1e-3 < dot_unit < 0.5`) whose surrounding 3 vertex gradients AND
+///    edge-adjacent neighbor centroid gradients are smoothly consistent with
+///    `∇f(centroid)` (within `40°`), excluding genuine sharp CAD creases such
+///    as 90° counterbore rims or 45° chamfers.
+fn find_sdf_normal_defects<F: Function + RenderHints + Clone>(
+    octree: &AdaptiveOctree,
+    tri_owners: &[ArrayVec<usize, 4>],
     verts: &[Vector3<f32>],
     tris: &[Vector3<usize>],
-    transform: &IsotropicTransform,
     feval: &mut FieldEval<'_, F>,
-) -> Vec<usize> {
+) -> (Vec<usize>, Vec<usize>) {
+    let transform = &octree.transform;
     if tris.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     const CHUNK: usize = 4096;
-    let mut out = Vec::new();
+    let mut inverted = Vec::new();
+    let mut steep_cands: Vec<(usize, [f64; 3])> = Vec::new();
     let mut xs = Vec::with_capacity(CHUNK);
     let mut ys = Vec::with_capacity(CHUNK);
     let mut zs = Vec::with_capacity(CHUNK);
@@ -1658,19 +1753,212 @@ fn find_sdf_inverted_tris<F: Function + RenderHints + Clone>(
             if !(gnorm > 1e-6) || !gnorm.is_finite() {
                 continue;
             }
-            let dot = n[0] * gw[0] + n[1] * gw[1] + n[2] * gw[2];
+            let gu = [gw[0] / gnorm, gw[1] / gnorm, gw[2] / gnorm];
+            let dot = n[0] * gu[0] + n[1] * gu[1] + n[2] * gu[2];
             let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             let dot_unit = if nl > 0.0 && nl.is_finite() {
-                dot / (nl * gnorm)
+                dot / nl
             } else {
                 0.0
             };
             if !(dot_unit > 1e-3) {
-                out.push(start + off);
+                inverted.push(start + off);
+            } else if dot_unit < SMOOTH_TILT_COS {
+                let ti = start + off;
+                // Exclude triangles owned by any cell containing a genuine
+                // sharp crease or acute wedge (`min_normal_dot < SMOOTH_SHEET_NORMAL_COS`).
+                let owners_smooth = tri_owners[ti].iter().all(|&cid| {
+                    match &octree.nodes[cid].kind {
+                        NodeKind::Leaf(leaf) => leaf
+                            .sheets
+                            .iter()
+                            .all(|s| s.min_normal_dot >= SMOOTH_SHEET_NORMAL_COS),
+                        _ => true,
+                    }
+                });
+                if owners_smooth {
+                    steep_cands.push((ti, gu));
+                }
             }
         }
     }
-    out
+
+    if steep_cands.is_empty() {
+        return (inverted, Vec::new());
+    }
+
+    // For the tiny handful of `60°..90°` candidates, look up their welded
+    // edge-adjacent neighbor triangles and batch-evaluate `∇f` at each
+    // candidate's 3 vertices and edge-neighbor centroids to distinguish true
+    // smooth-region dents from genuine sharp CAD creases.
+    type Key = [u32; 3];
+    let mut cand_edges: HashMap<(Key, Key), ArrayVec<usize, 4>> =
+        HashMap::with_capacity(steep_cands.len() * 3);
+    for &(ti, _) in &steep_cands {
+        let tri = tris[ti];
+        let ks = [
+            norm_f32_key([verts[tri.x].x, verts[tri.x].y, verts[tri.x].z]),
+            norm_f32_key([verts[tri.y].x, verts[tri.y].y, verts[tri.y].z]),
+            norm_f32_key([verts[tri.z].x, verts[tri.z].y, verts[tri.z].z]),
+        ];
+        for e in 0..3 {
+            let mut u = ks[e];
+            let mut w = ks[(e + 1) % 3];
+            if u == w {
+                continue;
+            }
+            if w < u {
+                std::mem::swap(&mut u, &mut w);
+            }
+            cand_edges.entry((u, w)).or_default();
+        }
+    }
+    for (ti, tri) in tris.iter().enumerate() {
+        let ks = [
+            norm_f32_key([verts[tri.x].x, verts[tri.x].y, verts[tri.x].z]),
+            norm_f32_key([verts[tri.y].x, verts[tri.y].y, verts[tri.y].z]),
+            norm_f32_key([verts[tri.z].x, verts[tri.z].y, verts[tri.z].z]),
+        ];
+        for e in 0..3 {
+            let mut u = ks[e];
+            let mut w = ks[(e + 1) % 3];
+            if u == w {
+                continue;
+            }
+            if w < u {
+                std::mem::swap(&mut u, &mut w);
+            }
+            if let Some(inc) = cand_edges.get_mut(&(u, w)) {
+                if inc.len() < 4 {
+                    inc.push(ti);
+                }
+            }
+        }
+    }
+
+    let mut qx: Vec<f32> = Vec::with_capacity(steep_cands.len() * 6);
+    let mut qy: Vec<f32> = Vec::with_capacity(steep_cands.len() * 6);
+    let mut qz: Vec<f32> = Vec::with_capacity(steep_cands.len() * 6);
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(steep_cands.len());
+
+    for &(ti, _) in &steep_cands {
+        let start_idx = qx.len();
+        let tri = tris[ti];
+        let v_ids = [tri.x, tri.y, tri.z];
+        for &vid in &v_ids {
+            let v = verts[vid];
+            let cc = transform.world_to_canon([v.x as f64, v.y as f64, v.z as f64]);
+            qx.push(cc[0]);
+            qy.push(cc[1]);
+            qz.push(cc[2]);
+        }
+        let ks = v_ids.map(|vid| {
+            let v = verts[vid];
+            norm_f32_key([v.x, v.y, v.z])
+        });
+        for e in 0..3 {
+            let mut u = ks[e];
+            let mut w = ks[(e + 1) % 3];
+            if u == w {
+                continue;
+            }
+            if w < u {
+                std::mem::swap(&mut u, &mut w);
+            }
+            if let Some(inc) = cand_edges.get(&(u, w)) {
+                if inc.len() == 2 {
+                    let nb = if inc[0] == ti { inc[1] } else { inc[0] };
+                    let nt = tris[nb];
+                    let va = verts[nt.x];
+                    let vb = verts[nt.y];
+                    let vc = verts[nt.z];
+                    let cent = [
+                        (va.x as f64 + vb.x as f64 + vc.x as f64) / 3.0,
+                        (va.y as f64 + vb.y as f64 + vc.y as f64) / 3.0,
+                        (va.z as f64 + vb.z as f64 + vc.z as f64) / 3.0,
+                    ];
+                    let cc = transform.world_to_canon(cent);
+                    qx.push(cc[0]);
+                    qy.push(cc[1]);
+                    qz.push(cc[2]);
+                }
+            }
+        }
+        spans.push((start_idx, qx.len()));
+    }
+
+    let mut qgrads = Vec::with_capacity(qx.len());
+    for start in (0..qx.len()).step_by(CHUNK) {
+        let end = (start + CHUNK).min(qx.len());
+        qgrads.extend(feval.eval_grads(
+            &qx[start..end],
+            &qy[start..end],
+            &qz[start..end],
+        ));
+    }
+
+    let mut smooth_tilted = Vec::new();
+    for (&(ti, gc), &(s0, s1)) in steep_cands.iter().zip(spans.iter()) {
+        // First 3 samples are the 3 vertices; remaining are edge-neighbor centroids.
+        let mut all_smooth = true;
+        let mut v_grads = [[0.0f64; 3]; 3];
+        for k in 0..3 {
+            let g = qgrads[s0 + k];
+            if !g.dx.is_finite() || !g.dy.is_finite() || !g.dz.is_finite() {
+                all_smooth = false;
+                break;
+            }
+            let gw = transform.canon_grad_to_world([g.dx, g.dy, g.dz]);
+            let gn = (gw[0] * gw[0] + gw[1] * gw[1] + gw[2] * gw[2]).sqrt();
+            if !(gn > 1e-6) || !gn.is_finite() {
+                all_smooth = false;
+                break;
+            }
+            let gu = [gw[0] / gn, gw[1] / gn, gw[2] / gn];
+            v_grads[k] = gu;
+            let dot = gc[0] * gu[0] + gc[1] * gu[1] + gc[2] * gu[2];
+            if dot < SMOOTH_GRAD_CONSIST_COS {
+                all_smooth = false;
+                break;
+            }
+        }
+        if all_smooth {
+            for a in 0..3 {
+                for b in (a + 1)..3 {
+                    let dot = v_grads[a][0] * v_grads[b][0]
+                        + v_grads[a][1] * v_grads[b][1]
+                        + v_grads[a][2] * v_grads[b][2];
+                    if dot < SMOOTH_GRAD_CONSIST_COS {
+                        all_smooth = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if all_smooth {
+            for g in &qgrads[(s0 + 3)..s1] {
+                if !g.dx.is_finite() || !g.dy.is_finite() || !g.dz.is_finite() {
+                    continue;
+                }
+                let gw = transform.canon_grad_to_world([g.dx, g.dy, g.dz]);
+                let gn = (gw[0] * gw[0] + gw[1] * gw[1] + gw[2] * gw[2]).sqrt();
+                if !(gn > 1e-6) || !gn.is_finite() {
+                    continue;
+                }
+                let gu = [gw[0] / gn, gw[1] / gn, gw[2] / gn];
+                let dot = gc[0] * gu[0] + gc[1] * gu[1] + gc[2] * gu[2];
+                if dot < SMOOTH_GRAD_CONSIST_COS {
+                    all_smooth = false;
+                    break;
+                }
+            }
+        }
+        if all_smooth {
+            smooth_tilted.push(ti);
+        }
+    }
+
+    (inverted, smooth_tilted)
 }
 
 /// Computes unit normal of a triangle given 3 `f32` vertex positions.
@@ -1717,6 +2005,7 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
     mesh: &mut Mesh,
     isolated_fold_tris: &[usize],
     inverted_tris: &[usize],
+    smooth_tilted_tris: &[usize],
     feval: &mut FieldEval<'_, F>,
 ) -> usize {
     type Key = [u32; 3];
@@ -1811,22 +2100,25 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
     let mut total_moved = 0usize;
     let mut cur_folds: Vec<usize> = isolated_fold_tris.to_vec();
     let mut cur_invs: Vec<usize> = inverted_tris.to_vec();
+    let mut cur_smooth_tilts: Vec<usize> = smooth_tilted_tris.to_vec();
 
     for sweep in 0..6 {
         if sweep > 0 {
             let (_, isf) =
                 find_bad_topo_and_fold_tris(&mesh.vertices, &mesh.triangles);
-            let inv = find_sdf_inverted_tris(
+            let (inv, smt) = find_sdf_normal_defects(
+                octree,
+                tri_owners,
                 &mesh.vertices,
                 &mesh.triangles,
-                &octree.transform,
                 feval,
             );
-            if isf.is_empty() && inv.is_empty() {
+            if isf.is_empty() && inv.is_empty() && smt.is_empty() {
                 break;
             }
             cur_folds = isf;
             cur_invs = inv;
+            cur_smooth_tilts = smt;
         }
 
         let mut targets_set: HashSet<(usize, u8)> = HashSet::new();
@@ -1838,7 +2130,11 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                 }
             }
         };
-        for &ti in cur_folds.iter().chain(cur_invs.iter()) {
+        for &ti in cur_folds
+            .iter()
+            .chain(cur_invs.iter())
+            .chain(cur_smooth_tilts.iter())
+        {
             consider_tri(ti);
             for nb in tri_edge_nbs[ti].into_iter().flatten() {
                 consider_tri(nb);
@@ -1870,6 +2166,9 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
             let coord = node.coord;
             let k = leaf.sheets.len();
             let sidx = sheet_idx as usize;
+            let is_smooth_sheet =
+                leaf.sheets[sidx].min_normal_dot >= SMOOTH_SHEET_NORMAL_COS;
+            let canon_h = 2.0 / ((1u64 << depth) as f64);
 
             // Gather boundary loops & current sheet positions for exact
             // intra-cell non-crossing certification (`cell_cones_valid`).
@@ -1890,9 +2189,14 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                         loop_locals.push(local_edge_point(e, ec.t));
                     }
                 }
-                let rvid = *sheet_vid.get(&(node_id, r as u8)).unwrap();
-                let rv = mesh.vertices[rvid];
-                cur_vs_f32.push([rv.x, rv.y, rv.z]);
+                let rv = match sheet_vid.get(&(node_id, r as u8)) {
+                    Some(&rvid) => {
+                        let v = mesh.vertices[rvid];
+                        [v.x, v.y, v.z]
+                    }
+                    None => sh.world_pos_f32,
+                };
+                cur_vs_f32.push(rv);
             }
 
             // Map each cone triangle's local structure: which vertex slot holds
@@ -1985,14 +2289,19 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
             #[derive(Copy, Clone)]
             struct Score {
                 n_inv: usize,
+                n_smooth_tilt: usize,
                 n_fold: usize,
                 penalty: f64,
                 min_sdf_cos: f64,
                 min_edge_cos: f64,
+                surf_err_v: f64,
             }
             let is_better = |a: Score, b: Score| -> bool {
                 if a.n_inv != b.n_inv {
                     return a.n_inv < b.n_inv;
+                }
+                if a.n_smooth_tilt != b.n_smooth_tilt {
+                    return a.n_smooth_tilt < b.n_smooth_tilt;
                 }
                 if a.n_fold != b.n_fold {
                     return a.n_fold < b.n_fold;
@@ -2017,9 +2326,9 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                     }
 
                     let mut cand_norms = ArrayVec::<[f64; 3], 32>::new();
-                    let mut xs = ArrayVec::<f32, 32>::new();
-                    let mut ys = ArrayVec::<f32, 32>::new();
-                    let mut zs = ArrayVec::<f32, 32>::new();
+                    let mut xs = ArrayVec::<f32, 33>::new();
+                    let mut ys = ArrayVec::<f32, 33>::new();
+                    let mut zs = ArrayVec::<f32, 33>::new();
 
                     for info in &cone_infos {
                         let (a, b, c) = match info.v_slot {
@@ -2039,9 +2348,34 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                         ys.push(cc[1]);
                         zs.push(cc[2]);
                     }
+                    // Append the candidate vertex itself so we measure |f(v)|
+                    // in the exact same batched gradient call.
+                    let vc = octree.transform.world_to_canon([
+                        p_f32[0] as f64,
+                        p_f32[1] as f64,
+                        p_f32[2] as f64,
+                    ]);
+                    xs.push(vc[0]);
+                    ys.push(vc[1]);
+                    zs.push(vc[2]);
 
                     let grads = feval.eval_grads(&xs, &ys, &zs);
+                    let gv = grads[cand_norms.len()];
+                    let gv_norm = ((gv.dx as f64).powi(2)
+                        + (gv.dy as f64).powi(2)
+                        + (gv.dz as f64).powi(2))
+                    .sqrt();
+                    let surf_err_v = if gv.v.is_finite()
+                        && gv_norm.is_finite()
+                        && gv_norm > 1e-12
+                    {
+                        (gv.v as f64).abs() / (gv_norm * canon_h)
+                    } else {
+                        0.0
+                    };
+
                     let mut n_inv = 0usize;
+                    let mut n_smooth_tilt = 0usize;
                     let mut min_sdf_cos = 1.0f64;
                     for (n, g) in cand_norms.iter().zip(grads.iter()) {
                         if !g.dx.is_finite()
@@ -2064,6 +2398,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                                 / gnorm;
                         if !(dot_u > 1e-3) {
                             n_inv += 1;
+                        } else if is_smooth_sheet && dot_u < SMOOTH_TILT_COS {
+                            n_smooth_tilt += 1;
                         }
                         if dot_u < min_sdf_cos {
                             min_sdf_cos = dot_u;
@@ -2072,6 +2408,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
 
                     let mut n_fold = 0usize;
                     let mut min_edge_cos = 1.0f64;
+                    let mut edge_jump_sum = 0.0f64;
+                    let mut edge_jump_cnt = 0usize;
                     for (i, info) in cone_infos.iter().enumerate() {
                         let ni = cand_norms[i];
                         let mut bad_i = 0u8;
@@ -2085,6 +2423,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             if d < min_edge_cos {
                                 min_edge_cos = d;
                             }
+                            edge_jump_sum += (1.0 - d).max(0.0);
+                            edge_jump_cnt += 1;
                         }
                         if let Some((en, ext_other_bad)) = info.ext_nb {
                             let d =
@@ -2100,6 +2440,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             if d < min_edge_cos {
                                 min_edge_cos = d;
                             }
+                            edge_jump_sum += (1.0 - d).max(0.0);
+                            edge_jump_cnt += 1;
                         }
                         if bad_i >= 2 {
                             n_fold += 1;
@@ -2109,18 +2451,38 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                     let dq = (local[0] - qef_local[0]).powi(2)
                         + (local[1] - qef_local[1]).powi(2)
                         + (local[2] - qef_local[2]).powi(2);
-                    let sdf_def = (0.25 - min_sdf_cos).max(0.0);
-                    let edge_def = (0.05 - min_edge_cos).max(0.0);
-                    let penalty = 4.0 * sdf_def + 2.0 * edge_def + 0.02 * dq;
+                    let mean_edge_jump = if edge_jump_cnt > 0 {
+                        edge_jump_sum / (edge_jump_cnt as f64)
+                    } else {
+                        0.0
+                    };
+                    let penalty = if is_smooth_sheet {
+                        let sdf_def = (0.60 - min_sdf_cos).max(0.0);
+                        let edge_def = (0.94 - min_edge_cos).max(0.0);
+                        4.0 * sdf_def
+                            + 2.5 * edge_def
+                            + 1.5 * mean_edge_jump
+                            + 12.0 * surf_err_v
+                            + 0.02 * dq
+                    } else {
+                        let sdf_def = (0.25 - min_sdf_cos).max(0.0);
+                        let edge_def = (0.05 - min_edge_cos).max(0.0);
+                        4.0 * sdf_def
+                            + 2.0 * edge_def
+                            + 0.25 * surf_err_v
+                            + 0.02 * dq
+                    };
 
                     Some((
                         p_f32,
                         Score {
                             n_inv,
+                            n_smooth_tilt,
                             n_fold,
                             penalty,
                             min_sdf_cos,
                             min_edge_cos,
+                            surf_err_v,
                         },
                         cand_norms,
                     ))
@@ -2131,7 +2493,11 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
             else {
                 continue;
             };
-            if cur_score.n_inv == 0 && cur_score.n_fold == 0 {
+            if cur_score.n_inv == 0
+                && cur_score.n_smooth_tilt == 0
+                && cur_score.n_fold == 0
+                && (!is_smooth_sheet || cur_score.surf_err_v <= 0.002)
+            {
                 continue;
             }
 
@@ -2169,7 +2535,17 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
             let inv_m = 1.0 / (loop_locals.len().max(1) as f64);
             let centroid = [csum[0] * inv_m, csum[1] * inv_m, csum[2] * inv_m];
 
+            let proj_qef =
+                newton_project_local(depth, coord, qef_local, 1e-3, feval);
+            let proj_cent =
+                newton_project_local(depth, coord, centroid, 1e-3, feval);
+            let proj_cur =
+                newton_project_local(depth, coord, cur_local, 1e-3, feval);
+
             let seeds = [
+                proj_qef,
+                proj_cent,
+                proj_cur,
                 qef_local,
                 centroid,
                 [0.5, 0.5, 0.5],
@@ -2259,9 +2635,13 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
             ];
             for &step in &[0.18, 0.09, 0.045, 0.02, 0.008, 0.002, 0.0005] {
                 if best_score.n_inv == 0
+                    && best_score.n_smooth_tilt == 0
                     && best_score.n_fold == 0
-                    && best_score.min_sdf_cos > 0.25
-                    && best_score.min_edge_cos > 0.05
+                    && (!is_smooth_sheet || best_score.surf_err_v <= 0.002)
+                    && best_score.min_sdf_cos
+                        > if is_smooth_sheet { 0.60 } else { 0.25 }
+                    && best_score.min_edge_cos
+                        > if is_smooth_sheet { 0.94 } else { 0.05 }
                 {
                     break;
                 }
@@ -2272,6 +2652,30 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             origin[0] + step * d[0],
                             origin[1] + step * d[1],
                             origin[2] + step * d[2],
+                        ],
+                        &mut best_local,
+                        &mut best_p,
+                        &mut best_score,
+                        &mut best_norms,
+                        feval,
+                    );
+                }
+            }
+
+            // Final on-surface Newton snap within the visibility kernel for
+            // smooth sheets.
+            if is_smooth_sheet {
+                let proj_best =
+                    newton_project_local(depth, coord, best_local, 1e-3, feval);
+                for &blend in &[1.0, 0.5] {
+                    try_point(
+                        [
+                            best_local[0]
+                                + blend * (proj_best[0] - best_local[0]),
+                            best_local[1]
+                                + blend * (proj_best[1] - best_local[1]),
+                            best_local[2]
+                                + blend * (proj_best[2] - best_local[2]),
                         ],
                         &mut best_local,
                         &mut best_p,
@@ -2295,10 +2699,12 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
 
         // Optimize any demand-split 2D face vertices touching defective tris.
         if !face_vid.is_empty() {
-            let mut defect_set: HashSet<usize> =
-                HashSet::with_capacity(cur_folds.len() + cur_invs.len());
+            let mut defect_set: HashSet<usize> = HashSet::with_capacity(
+                cur_folds.len() + cur_invs.len() + cur_smooth_tilts.len(),
+            );
             defect_set.extend(cur_folds.iter().copied());
             defect_set.extend(cur_invs.iter().copied());
+            defect_set.extend(cur_smooth_tilts.iter().copied());
 
             let mut face_targets: Vec<(usize, FaceCenterKey)> = face_vid
                 .iter()
@@ -2364,9 +2770,14 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                     );
                     let mut vs = ArrayVec::<[f32; 3], 4>::new();
                     for r in 0..leaf.sheets.len() {
-                        let rv = mesh.vertices
-                            [*sheet_vid.get(&(cid, r as u8)).unwrap()];
-                        vs.push([rv.x, rv.y, rv.z]);
+                        let rv = match sheet_vid.get(&(cid, r as u8)) {
+                            Some(&rvid) => {
+                                let v = mesh.vertices[rvid];
+                                [v.x, v.y, v.z]
+                            }
+                            None => leaf.sheets[r].world_pos_f32,
+                        };
+                        vs.push(rv);
                     }
                     let mut pf_slots = ArrayVec::<(usize, usize), 2>::new();
                     for (si, lp) in loops.iter().enumerate() {
@@ -2484,6 +2895,7 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                 #[derive(Copy, Clone)]
                 struct FScore {
                     n_inv: usize,
+                    n_smooth_tilt: usize,
                     n_fold: usize,
                     penalty: f64,
                 }
@@ -2491,12 +2903,24 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                     if a.n_inv != b.n_inv {
                         return a.n_inv < b.n_inv;
                     }
+                    if a.n_smooth_tilt != b.n_smooth_tilt {
+                        return a.n_smooth_tilt < b.n_smooth_tilt;
+                    }
                     if a.n_fold != b.n_fold {
                         return a.n_fold < b.n_fold;
                     }
                     a.penalty + 1e-6 < b.penalty
                 };
 
+                let face_owners_smooth = owners.iter().all(|&cid| {
+                    match &octree.nodes[cid].kind {
+                        NodeKind::Leaf(leaf) => leaf
+                            .sheets
+                            .iter()
+                            .all(|s| s.min_normal_dot >= SMOOTH_SHEET_NORMAL_COS),
+                        _ => true,
+                    }
+                });
                 let eval_face_cand = |us: f64,
                                       vs: f64,
                                       pf_override: Option<[f32; 3]>,
@@ -2523,9 +2947,9 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                     }
 
                     let mut cand_norms = ArrayVec::<[f64; 3], 8>::new();
-                    let mut xs = ArrayVec::<f32, 8>::new();
-                    let mut ys = ArrayVec::<f32, 8>::new();
-                    let mut zs = ArrayVec::<f32, 8>::new();
+                    let mut xs = ArrayVec::<f32, 9>::new();
+                    let mut ys = ArrayVec::<f32, 9>::new();
+                    let mut zs = ArrayVec::<f32, 9>::new();
                     for info in &ft_infos {
                         let (a, b, c) = match info.v_slot {
                             0 => (pf, info.other_a, info.other_b),
@@ -2544,8 +2968,32 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                         ys.push(cc[1]);
                         zs.push(cc[2]);
                     }
+                    let pfc = octree.transform.world_to_canon([
+                        pf[0] as f64,
+                        pf[1] as f64,
+                        pf[2] as f64,
+                    ]);
+                    xs.push(pfc[0]);
+                    ys.push(pfc[1]);
+                    zs.push(pfc[2]);
+
                     let grads = feval.eval_grads(&xs, &ys, &zs);
+                    let gpf = grads[cand_norms.len()];
+                    let gpf_norm = ((gpf.dx as f64).powi(2)
+                        + (gpf.dy as f64).powi(2)
+                        + (gpf.dz as f64).powi(2))
+                    .sqrt();
+                    let face_canon_h = 2.0 / ((1u64 << fkey.depth) as f64);
+                    let surf_err_pf = if gpf.v.is_finite()
+                        && gpf_norm.is_finite()
+                        && gpf_norm > 1e-12
+                    {
+                        (gpf.v as f64).abs() / (gpf_norm * face_canon_h)
+                    } else {
+                        0.0
+                    };
                     let mut n_inv = 0usize;
+                    let mut n_smooth_tilt = 0usize;
                     let mut min_sdf_cos = 1.0f64;
                     for (n, g) in cand_norms.iter().zip(grads.iter()) {
                         if !g.dx.is_finite()
@@ -2567,6 +3015,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             (n[0] * gw[0] + n[1] * gw[1] + n[2] * gw[2]) / gn;
                         if !(du > 1e-3) {
                             n_inv += 1;
+                        } else if face_owners_smooth && du < SMOOTH_TILT_COS {
+                            n_smooth_tilt += 1;
                         }
                         if du < min_sdf_cos {
                             min_sdf_cos = du;
@@ -2575,6 +3025,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
 
                     let mut n_fold = 0usize;
                     let mut min_edge_cos = 1.0f64;
+                    let mut edge_jump_sum = 0.0f64;
+                    let mut edge_jump_cnt = 0usize;
                     for (i, info) in ft_infos.iter().enumerate() {
                         let ni = cand_norms[i];
                         let mut bad_i = 0u8;
@@ -2588,6 +3040,8 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             if d < min_edge_cos {
                                 min_edge_cos = d;
                             }
+                            edge_jump_sum += (1.0 - d).max(0.0);
+                            edge_jump_cnt += 1;
                         }
                         for &(en, ext_other_bad) in &info.ext_nbs {
                             let d =
@@ -2603,17 +3057,33 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                             if d < min_edge_cos {
                                 min_edge_cos = d;
                             }
+                            edge_jump_sum += (1.0 - d).max(0.0);
+                            edge_jump_cnt += 1;
                         }
                         if bad_i >= 2 {
                             n_fold += 1;
                         }
                     }
-                    let penalty = 4.0 * (0.25 - min_sdf_cos).max(0.0)
-                        + 2.0 * (0.05 - min_edge_cos).max(0.0);
+                    let mean_edge_jump = if edge_jump_cnt > 0 {
+                        edge_jump_sum / (edge_jump_cnt as f64)
+                    } else {
+                        0.0
+                    };
+                    let penalty = if face_owners_smooth {
+                        4.0 * (0.60 - min_sdf_cos).max(0.0)
+                            + 2.5 * (0.94 - min_edge_cos).max(0.0)
+                            + 1.5 * mean_edge_jump
+                            + 12.0 * surf_err_pf
+                    } else {
+                        4.0 * (0.25 - min_sdf_cos).max(0.0)
+                            + 2.0 * (0.05 - min_edge_cos).max(0.0)
+                            + 0.25 * surf_err_pf
+                    };
                     Some((
                         pf,
                         FScore {
                             n_inv,
+                            n_smooth_tilt,
                             n_fold,
                             penalty,
                         },
