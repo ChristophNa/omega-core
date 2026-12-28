@@ -36,8 +36,6 @@ struct SplitEntry {
     ratio: OrderedFloat<f64>,
     u: u32,
     v: u32,
-    ver_u: u32,
-    ver_v: u32,
 }
 
 impl Ord for SplitEntry {
@@ -313,8 +311,6 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
                     ratio: OrderedFloat(ratio),
                     u,
                     v,
-                    ver_u: state.vert_version[u as usize],
-                    ver_v: state.vert_version[v as usize],
                 });
             }
         }
@@ -333,11 +329,7 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
             return None;
         }
         let (u, v) = (entry.u, entry.v);
-        if !state.vert_alive[u as usize]
-            || !state.vert_alive[v as usize]
-            || state.vert_version[u as usize] != entry.ver_u
-            || state.vert_version[v as usize] != entry.ver_v
-        {
+        if !state.vert_alive[u as usize] || !state.vert_alive[v as usize] {
             continue;
         }
         let Some((t0, t1, w0, w1)) = state.edge_triangles(u, v) else {
@@ -475,10 +467,6 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
             state.crease_edges.insert(edge_key(m, v));
         }
 
-        state.vert_version[u as usize] =
-            state.vert_version[u as usize].wrapping_add(1);
-        state.vert_version[v as usize] =
-            state.vert_version[v as usize].wrapping_add(1);
         splits += 1;
 
         // Re-queue newly created halves if still longer than (4/3) * L.
@@ -494,8 +482,6 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
                     ratio: OrderedFloat(sub_len / sub_l.max(1e-9)),
                     u: ea,
                     v: eb,
-                    ver_u: state.vert_version[ea as usize],
-                    ver_v: state.vert_version[eb as usize],
                 });
             }
         }
@@ -598,8 +584,8 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
         let (fv, crease_nbs_v) = state.classify_vertex(v);
         let is_crease_edge = state.is_crease(u, v);
         let is_micro = len <= (0.05 * l_edge).min(0.25 * max_surf_dist.max(1e-6))
-            && fu != VertFeature::Boundary
-            && fv != VertFeature::Boundary;
+            && matches!(fu, VertFeature::Crease | VertFeature::Corner)
+            && matches!(fv, VertFeature::Crease | VertFeature::Corner);
 
         // Enforce corner & crease topology rules:
         // - Never collapse two pinned corners/boundaries together (except
@@ -629,6 +615,7 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
         star_planes.clear();
         let mut min_ang_before_u = std::f64::consts::PI;
         let mut min_ang_before_v = std::f64::consts::PI;
+        let mut min_ang_removed = std::f64::consts::PI;
         let mut ok_stars = true;
         for &ti in &state.star_u {
             let t = state.tris[ti as usize];
@@ -637,7 +624,9 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
             let pc = state.verts[t[2] as usize];
             if let Some((n, _, _, ang)) = tri_metrics(pa, pb, pc) {
                 star_planes.push((n, pa));
-                if ti != t0 && ti != t1 {
+                if ti == t0 || ti == t1 {
+                    min_ang_removed = min_ang_removed.min(ang);
+                } else {
                     min_ang_before_u = min_ang_before_u.min(ang);
                     star_u_old.push((ti, n));
                 }
@@ -673,8 +662,15 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
         // Candidate collapse targets `(p_new, mode)`.
         let mut targets: [Option<([f32; 3], u8)>; 3] = [None, None, None];
         if is_micro {
-            targets[0] = Some((pu, 0));
-            targets[1] = Some((pv, 1));
+            // Keep pinned Corner fixed when paired with a Crease vertex.
+            if fu == VertFeature::Corner && fv != VertFeature::Corner {
+                targets[0] = Some((pu, 0));
+            } else if fv == VertFeature::Corner && fu != VertFeature::Corner {
+                targets[0] = Some((pv, 1));
+            } else {
+                targets[0] = Some((pu, 0));
+                targets[1] = Some((pv, 1));
+            }
         } else if (!is_crease_edge && fu != VertFeature::Interior)
             || matches!(fu, VertFeature::Corner | VertFeature::Boundary)
         {
@@ -716,8 +712,10 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
             .unwrap_or(0.0)
             .max(oracle.surf_dist(pv64).unwrap_or(0.0));
         let is_tiny_sliver = len < 0.25 * l_edge;
-        let has_skinny_incident =
-            min_ang_before_u.min(min_ang_before_v) < min_protect_angle;
+        let has_skinny_incident = min_ang_before_u
+            .min(min_ang_before_v)
+            .min(min_ang_removed)
+            < min_protect_angle;
         let mut old_max_incident = len;
         if is_tiny_sliver || has_skinny_incident {
             for &nb in &state.nbrs_u {
@@ -895,7 +893,8 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
                 (true, false) => min_ang_before_u,
                 (false, true) => min_ang_before_v,
                 (false, false) => std::f64::consts::PI,
-            };
+            }
+            .min(min_ang_removed);
             if min_ang_after < min_protect_angle && min_ang_after < min_ang_before
             {
                 continue;

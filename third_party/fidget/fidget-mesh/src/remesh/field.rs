@@ -195,7 +195,12 @@ impl<'a, F: Function + RenderHints + Clone> ImplicitOracle<'a, F> {
         }
         let u0 = scale3(g_cur, 1.0 / gn_cur);
         let mut err_cur = f_cur.abs() / gn_cur;
-        let tol = 1e-5 * max_dist.max(1e-3);
+        let coord_scale = p[0]
+            .abs()
+            .max(p[1].abs())
+            .max(p[2].abs())
+            .max(max_dist);
+        let tol = (1e-5 * max_dist).max(1e-6 * coord_scale);
         if err_cur <= tol {
             return Some(p);
         }
@@ -282,12 +287,19 @@ impl<'a, F: Function + RenderHints + Clone> ImplicitOracle<'a, F> {
         let mut cur = p;
         let mut any_step = false;
         let delta_fracs = [0.08_f64, 0.03, 0.01];
-        let conv_tol = 1e-6 * probe_scale.max(1e-3);
+        let coord_scale = p[0]
+            .abs()
+            .max(p[1].abs())
+            .max(p[2].abs())
+            .max(probe_scale);
+        let min_probe = (1e-4 * probe_scale).max(2e-6 * coord_scale);
+        let max_probe = (0.5 * max_dist).max(min_probe);
+        let conv_tol = (1e-5 * probe_scale).max(1e-6 * coord_scale);
 
         for (iter, &frac) in delta_fracs.iter().enumerate() {
-            let base_d = (frac * probe_scale).clamp(1e-4, 0.5 * max_dist.max(1e-3));
+            let base_d = (frac * probe_scale).clamp(min_probe, max_probe);
             let tries: &[f64] = if iter == 0 {
-                &[base_d, (2.5 * base_d).min(0.5 * max_dist.max(1e-3))]
+                &[base_d, (2.5 * base_d).min(max_probe)]
             } else {
                 &[base_d]
             };

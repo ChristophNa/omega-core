@@ -269,11 +269,11 @@ pub(crate) fn run_qem_prepass<F: Function + RenderHints + Clone>(
             let rv = to_rel(state.verts[v as usize]);
             let len2 = dist_sq3(ru, rv);
             let is_micro = len2 <= micro_tol_sq
-                && fu != VertFeature::Boundary
-                && fv != VertFeature::Boundary;
+                && matches!(fu, VertFeature::Crease | VertFeature::Corner)
+                && matches!(fv, VertFeature::Crease | VertFeature::Corner);
 
             // Enforce crease/corner/boundary locks (except sub-tolerance
-            // micro-sliver clusters).
+            // feature-feature micro-sliver clusters).
             if !is_micro {
                 if matches!(fu, VertFeature::Boundary | VertFeature::Corner)
                     && matches!(fv, VertFeature::Boundary | VertFeature::Corner)
@@ -293,7 +293,13 @@ pub(crate) fn run_qem_prepass<F: Function + RenderHints + Clone>(
                 return None;
             }
             let err = if is_micro {
-                q.eval(ru).min(q.eval(rv)) / q.weight
+                if fu == VertFeature::Corner && fv != VertFeature::Corner {
+                    q.eval(ru) / q.weight
+                } else if fv == VertFeature::Corner && fu != VertFeature::Corner {
+                    q.eval(rv) / q.weight
+                } else {
+                    q.eval(ru).min(q.eval(rv)) / q.weight
+                }
             } else if fu != VertFeature::Interior && !is_crease_edge {
                 q.eval(ru) / q.weight
             } else if fv != VertFeature::Interior && !is_crease_edge {
@@ -378,8 +384,8 @@ pub(crate) fn run_qem_prepass<F: Function + RenderHints + Clone>(
         let pu_chk = to_f64_point(state.verts[u as usize]);
         let pv_chk = to_f64_point(state.verts[v as usize]);
         let is_micro = dist_sq3(pu_chk, pv_chk) <= micro_tol_sq
-            && fu != VertFeature::Boundary
-            && fv != VertFeature::Boundary;
+            && matches!(fu, VertFeature::Crease | VertFeature::Corner)
+            && matches!(fv, VertFeature::Crease | VertFeature::Corner);
 
         if !is_micro {
             if matches!(fu, VertFeature::Boundary | VertFeature::Corner)
@@ -464,7 +470,13 @@ pub(crate) fn run_qem_prepass<F: Function + RenderHints + Clone>(
         if is_micro {
             let eu = q_merged.eval(ru) / q_merged.weight;
             let ev = q_merged.eval(rv) / q_merged.weight;
-            cands = if eu <= ev {
+            // When one endpoint is a pinned Corner and the other is Crease,
+            // keep the Corner fixed.
+            cands = if fu == VertFeature::Corner && fv != VertFeature::Corner {
+                [Some((pu, eu, 0u8)), None, None]
+            } else if fv == VertFeature::Corner && fu != VertFeature::Corner {
+                [Some((pv, ev, 1u8)), None, None]
+            } else if eu <= ev {
                 [Some((pu, eu, 0u8)), Some((pv, ev, 1u8)), None]
             } else {
                 [Some((pv, ev, 1u8)), Some((pu, eu, 0u8)), None]

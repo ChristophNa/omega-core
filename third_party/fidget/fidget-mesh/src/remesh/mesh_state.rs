@@ -1061,8 +1061,14 @@ impl RemeshState {
             }
             false
         };
-        let mut acute_deg = [0u8; 64];
-        let track_deg = cands.len() <= acute_deg.len();
+        let mut stack_buf = [0u8; 64];
+        let mut heap_buf = Vec::new();
+        let acute_deg: &mut [u8] = if cands.len() <= stack_buf.len() {
+            &mut stack_buf[..cands.len()]
+        } else {
+            heap_buf.resize(cands.len(), 0);
+            &mut heap_buf[..]
+        };
 
         // 1. Pairwise check among candidates sharing an edge.
         for i in 0..cands.len() {
@@ -1083,12 +1089,10 @@ impl RemeshState {
                     if !is_crease_edge(shared_verts[0], shared_verts[1]) {
                         return true;
                     }
-                    if track_deg {
-                        acute_deg[i] += 1;
-                        acute_deg[j] += 1;
-                        if acute_deg[i] >= 2 || acute_deg[j] >= 2 {
-                            return true;
-                        }
+                    acute_deg[i] += 1;
+                    acute_deg[j] += 1;
+                    if acute_deg[i] >= 2 || acute_deg[j] >= 2 {
+                        return true;
                     }
                 }
             }
@@ -1128,11 +1132,9 @@ impl RemeshState {
                             if !crease {
                                 return true;
                             }
-                            if track_deg {
-                                acute_deg[idx] += 1;
-                                if acute_deg[idx] >= 2 {
-                                    return true;
-                                }
+                            acute_deg[idx] += 1;
+                            if acute_deg[idx] >= 2 {
+                                return true;
                             }
                             // Also verify the surviving neighbor `ot` does not
                             // become an isolated fold (`>= 2` neighbors at
