@@ -1,12 +1,17 @@
 //! Octree construction and meshing
 //!
-//! This crate provides two implicit-surface meshers over any
+//! This crate provides three implicit-surface meshers over any
 //! [`Shape`](fidget_core::shape::Shape):
 //!
 //! - [`Octree`]: [Manifold Dual Contouring](https://people.engr.tamu.edu/schaefer/research/dualsimp_tvcg.pdf)
 //!   (Schaefer, Ju & Warren, 2007) — fast, manifold, watertight, and preserves
 //!   sharp features, though meshes may self-intersect on thin or grazing
 //!   features.
+//! - [`certified_mdc`]: Adaptive Isotropic 2:1 Balanced Manifold Dual
+//!   Contouring paired with Ju & Udeshi (2006) cell-contained splitting and
+//!   exact Shewchuk `orient3d` visibility-kernel vertex pullback — keeps crisp
+//!   CAD creases and smooth fillets while guaranteeing watertight, 2-manifold,
+//!   non-degenerate, self-intersection-free output.
 //! - [`simplex`]: the Quality-Guarded Simplex Mesher, building on Matt
 //!   Keeter's SIGGRAPH 2020 paper (*Massively Parallel Rendering of Complex
 //!   Closed-Form Implicit Surfaces*, ACM Trans. Graph. 39(4), 2020) and
@@ -49,11 +54,13 @@
 
 mod builder;
 mod cell;
+pub mod certified_mdc;
 mod codegen;
 mod dc;
 mod frame;
 mod octree;
 mod output;
+pub(crate) mod predicates;
 mod qef;
 pub mod simplex;
 
