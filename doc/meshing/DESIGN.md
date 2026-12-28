@@ -1,0 +1,417 @@
+# FEA-Ready Implicit Meshing Architecture & Empirical Findings
+
+This document is the canonical engineering reference for surface meshing in
+`omega-core`. It consolidates:
+
+1. Our hard requirements for downstream Finite Element Analysis (FEA) surface meshes.
+2. The exact geometric failure modes observed in Dual Contouring (DC), Manifold Dual
+   Contouring (MDC), and Simplex Marching Tetrahedra (`ISO_SIMPLEX`).
+3. Side-by-side empirical benchmarks comparing Matt Keeter's original `libfive`
+   meshers (`DC`, `Simplex`, `Hybrid`), `fidget` (`mdc`, `mdc-repair`), and the
+   earlier Simplex + QEM experiments (PRs #8–#12 and closed PR #14), explaining
+   **which approaches were ruled out and why**.
+4. The agreed greenfield target architecture (**Option A**: Adaptive Certified
+   Hybrid Contouring + Crossing-Guarded Feature-Preserving QEM & Isotropic
+   Remeshing), verification harness, and implementation milestones.
+
+Any human engineer or autonomous agent working on meshing in this repository
+should read this document before modifying `third_party/fidget/fidget-mesh/` or
+`internal/rust/render/`.
+
+---
+
+## 1. Hard Requirements for FEA Surface Meshes
+
+Downstream tetrahedral volume meshers (Gmsh, Netgen, TetGen, CalculiX, OpenFOAM)
+and CAD inspections require **every** exported surface mesh to satisfy all of the
+following invariants simultaneously:
+
+| Requirement | Target / Gate | Verified By |
+|---|---|---|
+| Watertight & 2-manifold | `0` open edges, `0` non-manifold edges, `0` flipped edges | `tool/meshreview`, `internal/meshcheck` |
+| Crossing-free | `0` exact triangle-triangle self-intersections | `internal/meshcheck.Crossings` (exact Shewchuk `orient3d`) |
+| Non-degenerate | `0` collapsed / zero-area triangles; finite aspect ratios | `tool/meshreview` |
+| Sharp CAD creases | Sharp 90° edges & curved intersections stay razor-sharp (`~0.00 mm` deviation, no chamfering or sawtoothing) | Minimal repros #1 & #2 |
+| Smooth fillets | No spikes, ticks, pinholes, or faceted ridges across fillets (`R = 2–3 mm`) | Minimal repro #2 |
+| FEA element quality | Homogeneous, curvature-graded triangles (high min angle, low max aspect ratio — no `0.00°` slivers or long flat-face fans) | Stage 3 remeshing |
+| Adaptive resolution | Coarse on flat faces, fine only on curved/sharp/problematic cells — **no uniform-depth grid everywhere** | Stage 1 adaptive octree |
+
+---
+
+## 2. Failure Mode Taxonomy
+
+### 2.1 Why Standard Dual Contouring (`libfive` DC / `fidget` `mdc`) Crosses
+
+Dual Contouring samples inside/outside signs at grid corners, finds surface crossings
+and normals along sign-changing edges, places one QEF vertex per cell (or one per
+topological sheet in Manifold Dual Contouring), and connects neighboring cells across
+sign-changing edges with dual quads.
+
+Outside a tiny fraction (`< 0.5%`) of cells, DC/MDC produces **outstanding CAD
+geometry**: razor-sharp `0.0000 mm` edges, regular quad-derived triangles, smooth
+fillets, and natural octree adaptivity. However, it has four well-understood failure
+modes:
+
+1. **Corner blindness (sub-cell thin walls vanish):** A wall thinner than a cell can
+   pass between grid corners with no corner sign change, disappearing silently while
+   remaining watertight.
+2. **Unbounded QEF extrapolation / scale-invariant slivers:**
+   In [examples/proof/sliver_rim.gsl](../../examples/proof/sliver_rim.gsl) (and
+   [examples/mechanical/bolt_seat_sliver.gsl](../../examples/mechanical/bolt_seat_sliver.gsl)),
+   a counterbore starts flush with a flat boss face that meets a `3 mm` blend, leaving
+   a crescent sliver that thins continuously to thickness `0` (a knife edge). Inside
+   any cell spanning the sliver tip, two nearly-opposite faces enter the same cell
+   while the tiny end face is missed. The QEF shoots the cell vertex outside its
+   valid neighborhood, overtaking adjacent vertices and folding the dual quad over
+   itself (**self-intersection**).
+   - **Critical insight:** A zero-angle sliver is **scale-invariant**. Locally
+     refining the octree shrinks the cell around the exact same wedge geometry —
+     refinement alone can *never* eliminate crossings on a knife-edge sliver.
+3. **Tilted sharp edges & tight feature transitions:**
+   In [examples/proof/inner_fillet_pocket.gsl](../../examples/proof/inner_fillet_pocket.gsl),
+   a `3 mm` step fillet meets a `1 mm` flat land immediately before a sharp `90°`
+   pocket rim (`R = 2 mm` corner). When a cell spans both the fillet curvature and
+   the sharp rim — or when one cell sees two planes and its neighbor sees only one —
+   the QEF vertex can cross past its neighbor's quad plane.
+   - Unlike scale-invariant slivers, finite-thickness transitions *do* benefit from
+     targeted local refinement, because refining puts the fillet and pocket rim into
+     separate cells.
+4. **Octree cell merging folds:** Merging 8 fine cells into 1 coarse cell near curved
+   transitions can place the merged vertex such that the incident fan folds back onto
+   neighboring faces.
+
+Note also why `fidget`'s `mdc-repair` pass is **not sufficient**: it only perturbs
+vertices attached to locally backward-facing normals ("folded triangles"), which
+misses crossings where two valid sheets pierce each other without flipping normal
+sign (leaving `28` crossings on `conrod_cap` at depth 8 and `2` on `conrod_rod` at
+depth 7).
+
+---
+
+### 2.2 Why 48-Tet Simplex (`ISO_SIMPLEX`) + Greedy QEM Was Ruled Out
+
+Earlier work (PRs #8–#12 on `main`, and the closed PR #14 experiment) implemented a
+bounded-QEF 48-tetrahedra Simplex mesher inspired by Matt Keeter (SIGGRAPH 2020)
+with exact Shewchuk snapping (`snap_alpha = 0.05`), uniform-depth `EMPTY` halo, and
+crossing-guarded QEM decimation.
+
+That implementation **did** achieve `0` crossings, `0` collapsed triangles, and
+watertight 2-manifoldness across all test shapes, including full `conrod.gsl`.
+However, side-by-side inspection against `libfive` DC / `fidget` `mdc` revealed
+**three structural defects** that make 48-tet Simplex + greedy QEM unsuitable for
+FEA-grade CAD surfaces:
+
+1. **Cell-margin blunting (`margin_mu = 0.10`):** Locking QEF vertices inside
+   `[0.10, 0.90]^3` forbids **48.8% of every 3D cell** (`1 - 0.8^3`) and **36% of
+   every 2D face** (`1 - 0.8^2`) from holding a sharp edge. Whenever a sharp CAD rim
+   passes within `0.10 * h` of a cell wall, its vertex is forced inward, visibly
+   chamfering and sawtoothing sharp edges (`0.08–0.17 mm` deviation vs DC's
+   `0.0000 mm`).
+2. **Tetrahedral edge interpolation bevels sharp features:** In Dual Contouring,
+   every mesh vertex *is* a cell's QEF feature vertex. In 48-tet Marching Tetrahedra,
+   unless the cell QEF vertex lands squarely on `f = 0` and snaps, Marching
+   Tetrahedra cuts across tet edges by linear interpolation, producing a `15x–30x`
+   denser irregular mesh with sub-cell sawtooth ridges.
+3. **Greedy QEM destroys element uniformity:** Decimating `90%+` of a noisy 48-tet
+   mesh by geometric quadric error collapses flat regions into long, stretched fan
+   triangles while leaving irregular, faceted clusters on fillets (`56.1°` max fillet
+   dihedral vs DC's `33.1°`).
+4. **Even Matt Keeter's original `libfive` Simplex (`-alg 1`) fails badly on both
+   minimal repros:** Using unconstrained `1e-9` margins + floating-point snapping
+   inside 48 tets produces **48–308 crossings, 3,700–18,800 non-manifold edges, and
+   7,500–41,000 collapsed triangles** with visible spikes and pinholes. The crisp,
+   sharp edges people associate with `libfive` actually come from **`libfive` Dual
+   Contouring (`-alg 0`)**, *not* `libfive` Simplex.
+
+**Decision:** Do **not** continue tuning 48-tet Simplex (`margin_mu`, QEM heuristics,
+or raw MT edge flips) as the primary FEA mesher. Keep the existing `simplex` backend
+working as a verified fallback until the new mesher supersedes it, and build the
+greenfield architecture below.
+
+---
+
+## 3. Empirical Benchmarks
+
+All runs below used identical tapes/fields and exact crossing detection via
+`internal/meshcheck.Crossings`.
+
+### 3.1 Minimal Repro 1 — Sliver + Sharp Curved Rim
+
+Source: [examples/proof/sliver_rim.gsl](../../examples/proof/sliver_rim.gsl)
+(`bbox 2,14,-13,28,40,13`, depth 6 → `0.406 mm` cubic cell):
+
+| Algorithm | Tris | Non-manif | Collapsed | Crossings | Min Angle | Sharp Rim Quality |
+|---|---:|---:|---:|---:|---:|---|
+| `libfive` DC (`-alg 0`) | 6,260 | 0 | 0 | **0** | 0.23° | Crisp single QEF rim |
+| `libfive` Simplex (`-alg 1`) | 140,764 | 15,161 | 31,736 | **105** | 0.00° | Jagged spikes (`180°` folds) |
+| `libfive` Simplex (unmerged) | 421,284 | 18,888 | 41,403 | **92** | 0.00° | Jagged spikes (`180°` folds) |
+| `libfive` Hybrid (`-alg 2`) | 410,304 | 49,522 | 289,229 | **6** | 0.00° | Rim ticks (`180°` folds) |
+| `fidget` `mdc` | 3,284 | 0 | 0 | **2** | 0.00° | Crisp |
+| `fidget` `mdc-repair` | 3,284 | 0 | 0 | **0** | 0.46° | **0.0085 mm** crease dev |
+| Closed PR #14 `simplex` (raw) | 302,500 | 0 | 0 | **0** | 0.04° | 0.0996 mm (`~12x` rougher) |
+| Closed PR #14 `simplex` (dec) | 2,986 | 0 | 0 | **0** | 0.81° | 0.0996 mm (`~12x` rougher) |
+
+### 3.2 Minimal Repro 2 — Conrod Inner Step-Fillet + Pocket Corner
+
+Source: [examples/proof/inner_fillet_pocket.gsl](../../examples/proof/inner_fillet_pocket.gsl)
+(`bbox 0,-35,-35,70,35,35`, depth 6 → `1.094 mm` cubic cell, matching full `conrod` d7):
+
+| Algorithm | Tris | Non-manif | Collapsed | Crossings | Fillet Max Dih | Pocket Rim Dev (`med / max`) |
+|---|---:|---:|---:|---:|---:|---:|
+| `libfive` DC (`-alg 0`) | 5,444 | 0 | 0 | **0** | **33.1°** | **0.0000 / 0.0000 mm** |
+| `libfive` Simplex (`-alg 1`) | 115,208 | 8,318 | 14,029 | **308** | 180.0° | Pinholes + rim bumps |
+| `fidget` `mdc-repair` | 3,514 | 0 | 0 | **0** | **33.1°** | **0.0000 / 0.0000 mm** |
+| Closed PR #14 `simplex` (dec) | 7,644 | 0 | 0 | **0** | **56.1°** | 0.0229 / 0.0772 mm |
+
+### 3.3 Full Connecting Rod (`examples/mechanical/conrod.gsl`)
+
+| Algorithm & Grid | Body | Tris | Collapsed | Crossings | Min Angle | Max AR |
+|---|---|---:|---:|---:|---:|---:|
+| `fidget` `mdc` d7 | cap / rod | 11,926 / 36,552 | 0 / 0 | **55 / 160** | 0.12° / 0.00° | 734 / 172,668 |
+| `fidget` `mdc-repair` d7 | cap / rod | 11,926 / 36,552 | 0 / 0 | **0 / 2** | 0.12° / 0.29° | 734 / 258 |
+| `fidget` `mdc` d8 | cap / rod | 20,294 / 64,184 | 0 / 0 | **28 / 72** | 0.18° / 0.05° | 458 / 1,575 |
+| `fidget` `mdc-repair` d8 | cap / rod | 20,294 / 64,184 | 0 / 0 | **28 / 0** | 0.18° / 0.05° | 458 / 1,575 |
+| `libfive` DC cubic d7 (`1.45 mm`) | cap / rod | 5,748 / 14,848 | 0 / 0 | **0 / 0** | 0.08° / 0.00° | 1,401 / 8.8e7 |
+| `libfive` DC cubic d8 (`0.73 mm`) | cap / rod | 20,876 / 55,444 | 0 / 0 | **0 / 20** | 0.21° / 0.00° | 300 / 8.8e6 |
+| `libfive` DC tight d6 (`0.44 mm`) | cap / rod | 11,244 / 26,984 | 0 / 2 | **0 / 44** | 0.12° / 0.00° | 805 / `+Inf` |
+| `libfive` DC tight d7 (`0.22 mm`) | cap / rod | 42,020 / 101,012 | 0 / 12 | **24 / 118** | 0.10° / 0.00° | 598 / `+Inf` |
+| `libfive` DC tight d8 (`0.11 mm`) | cap / rod | 161,356 / 392,812 | 0 / 5 | **48 / 378** | 0.07° / 0.00° | 1,160 / 8.3e9 |
+| Closed PR #14 `simplex` d7 | cap / rod | 6,380 / 18,990 | 0 / 0 | **0 / 0** | 0.80° / 1.28° | 73 / 51 |
+| Closed PR #14 `simplex` d8 | cap / rod | 11,960 / 41,048 | 0 / 0 | **0 / 0** | 0.16° / 0.21° | 364 / 273 |
+
+**Spatial clustering of `libfive` DC crossings on `conrod.gsl`:**
+100% of `libfive` DC's self-intersections fall into the exact two geometries isolated
+by our minimal repros:
+- Bolt-seat counterbore sliver rim (`(x = ±13..17, y = ±22..27, z = ±5..6.6)`): all
+  20 crossings in `cubic d8 rod` and all 24 in `tight d7 cap`.
+- Inner step-fillet / pocket rim (`(x ≈ 31, z = ±7)` and `(x ≈ 101.5, z = ±7)`): all
+  44 crossings in `tight d6 rod` and all 118 in `tight d7 rod`.
+
+---
+
+## 4. Target Architecture (Option A)
+
+**Goal:** Keep 100% of Dual Contouring's sharpness, smoothness, speed, and adaptivity;
+make 0 self-intersections an **enforced geometric invariant** (even on scale-invariant
+slivers); and finish with a feature-preserving QEM + isotropic remeshing pass that
+delivers FEA-grade homogeneous triangles.
+
+```text
+Implicit SDF f(x), ∇f(x)
+        │
+        ▼
+┌───────────────────────────────────────────────────────────────────────┐
+│ Stage 1: Adaptive Isotropic Manifold Dual Contouring (MDC)            │
+│  • 2:1 balanced cubic adaptive octree (coarse flats, fine curves)     │
+│  • Targeted local refinement up to d_max on high-residual /           │
+│    multi-sheet / crossing cells                                       │
+│  • Sharp QEF inside [ε, 1-ε]^3 (ε ≈ 1e-4) → 0.0000 mm sharp edges     │
+└───────────────────────────────────┬───────────────────────────────────┘
+                                    │ (~99.5% of quads already clean)
+                                    ▼
+┌───────────────────────────────────────────────────────────────────────┐
+│ Stage 2: Cell-Contained Crossing Guarantee (Ju & Udeshi 2006)         │
+│  • Exact Shewchuk orient3d local crossing audit on all dual quads     │
+│  • Clean quads (~99.5%): kept verbatim as DC quads                    │
+│  • Crossing quads (~0.5%, incl. scale-invariant slivers at d_max):    │
+│    split around grid edge-crossing points p_e so every triangle lies  │
+│    strictly inside its own convex cell C, and pull v_C along          │
+│    v_centroid -> v_qef into the strictly non-crossing kernel of ∂C    │
+│  • Hard post-condition: 0 crossings, 0 collapsed, 2-manifold closed   │
+└───────────────────────────────────┬───────────────────────────────────┘
+                                    │ (clean, sharp, 0-crossing CAD mesh)
+                                    ▼
+┌───────────────────────────────────────────────────────────────────────┐
+│ Stage 3: Crossing-Guarded Feature-Preserving QEM + Isotropic Remesh   │
+│  3a. Planar-quadric QEM pre-pass (preserve topology, normals, crease, │
+│      quality threshold, exact local crossing guard)                   │
+│  3b. Botsch & Kobbelt 4-op isotropic remeshing (split, collapse,      │
+│      flip toward valence 6, tangential smooth) with:                  │
+│      1. Crease lock (dihedral > crease_angle_deg; slide along curve)  │
+│      2. Implicit Newton projection onto f(x) = 0 (and crease line)    │
+│      3. Exact Shewchuk orient3d local crossing guard on every edit    │
+└───────────────────────────────────────────────────────────────────────┘
+        │
+        ▼
+FEA-Ready Surface Mesh (0 crossings, sharp creases, homogeneous tris)
+```
+
+### 4.1 Stage 1 — Adaptive Isotropic Manifold Dual Contouring
+
+- **Isotropic cubic cells:** Always pad the target bounding box to a cube so every
+  octree cell has `1:1:1` aspect ratio (eliminating the anisotropic "pancake cell"
+  artifacts seen in earlier non-cubic runs).
+- **Adaptive 2:1 balanced octree:** Do **not** refine to a uniform depth everywhere.
+  Subdivide only where:
+  - interval evaluation indicates the cell is ambiguous (`AMBIGUOUS`), and
+  - either the cell depth is `< d_base`, or (up to `d_max = d_base + 2`) the cell has
+    high QEF residual, multiple disconnected sign components, or a flagged local
+    crossing from Stage 2.
+  Enforce 2:1 balance across faces/edges so coarse-to-fine transitions have a simple,
+  finite set of boundary configurations.
+- **Manifold sheet separation (Schaefer et al. 2007):** One QEF vertex per connected
+  component of the cell's sign-change graph so thin sheets never pinch into
+  non-manifold vertices.
+- **Unblunted QEF placement:** Solve the exact sharp-feature QEF with boundary clamp
+  `[ε, 1-ε]^3` (`ε = 1e-4`), *not* `0.10`. When a cell has rank-deficient normals
+  (e.g., flat face or nearly antiparallel sliver planes), bias the nullspace toward
+  the cell's edge-crossing mass point (SVD threshold tuned so nearly-parallel sliver
+  planes do not extrapolate wildly).
+
+### 4.2 Stage 2 — Cell-Contained Crossing Guarantee (Ju & Udeshi 2006)
+
+Why this is **not** a heuristic or "whack-a-mole" patch:
+
+- **Theorem (Cell Containment):** If every triangle generated for cell `C` connects
+  only vertices strictly inside `int(C)` to surface crossing points `p_e` on the
+  boundary `∂C` (and face-interior vertices on `∂C` for ambiguous faces), then every
+  triangle lies completely inside the convex cell `C`. Because distinct octree leaves
+  have disjoint interiors (`int(C_1) ∩ int(C_2) = ∅`), **two triangles from different
+  cells cannot intersect each other in exact arithmetic.**
+- **Local visibility kernel (intra-cell guarantee):** Inside a single flagged cell
+  `C`, each sheet forms a cone from its interior vertex `v_C` to a simple closed
+  boundary loop `L ⊂ ∂C` (typically `3–12` edges). Checking whether `v_C` introduces
+  any self-intersection or inverted triangle inside `C` requires testing only those
+  `3–12` local triangles with exact Shewchuk `orient3d`.
+  - Binary-search `t ∈ [0, 1]` along `v(t) = (1 - t) * v_safe + t * v_qef` to keep
+    `v_C` as close as possible to the sharp QEF optimum while staying strictly inside
+    the non-crossing kernel.
+  - If two sheets inhabit the same cell `C` and their cones intersect, locally refine
+    `C` once (up to `d_max`); if still multi-sheet at `d_max`, separate their interior
+    vertices into disjoint half-spaces (each toward its own loop centroid) or apply a
+    cell-local primal triangulation inside `C` alone.
+- **Fast hybrid activation:** Because `~99.5%` of MDC dual quads already have `0`
+  crossings, run an exact spatial-hash / BVH crossing audit first and apply
+  cell-contained splitting **only** to the small connected neighborhood of cells
+  involved in a crossing (plus their face-adjacent cells so boundary edges match
+  watertightly). Thus `~99.5%` of the mesh stays pure, crisp MDC, while `100%` of the
+  output is certified `0`-crossing by exact arithmetic.
+
+### 4.3 Stage 3 — Crossing-Guarded Feature-Preserving QEM & Isotropic Remeshing
+
+Stage 3 mirrors the proven PyMeshLab FEA pipeline (`planarquadric` QEM followed by
+crease-preserving isotropic explicit remeshing), upgraded with exact implicit
+projection and exact crossing guards:
+
+```python
+# Reference PyMeshLab pipeline that produced FEA-ready meshes on CAD parts:
+# 1. meshing_decimation_quadric_edge_collapse(
+#        targetfacenum=..., preserveboundary=True, preservenormal=True,
+#        preservetopology=True, planarquadric=True, qualitythr=...,
+#        optimalplacement=True)
+# 2. meshing_isotropic_explicit_remeshing(
+#        iterations=..., targetlen=..., adaptive=...,
+#        checksurfdist=True, maxsurfdist=..., featuredeg=crease_angle_deg)
+```
+
+Translated to pure Rust with access to the exact GSL field `f(x), ∇f(x)`:
+
+1. **Stage 3a — Planar-Quadric QEM Pre-Pass (optional / configurable):**
+   - Collapses ultra-short edges and redundant flat-face triangulation while enforcing:
+     - `preserve_topology` (link condition, 2-manifold)
+     - `preserve_normal` (reject flips / large normal rotation)
+     - `planar_quadric` + `quality_threshold` (prevent skinny/sliver triangles)
+     - **Crease preservation:** edges with dihedral `>= crease_angle_deg` (default
+       `30°`) are tagged as sharp features; a crease vertex may only collapse along
+       its crease edge, and corners (3+ incident crease edges) are pinned.
+     - **Exact crossing guard:** every candidate collapse verifies that the new
+       1-ring creates `0` crossings against the local triangle BVH/hash.
+2. **Stage 3b — Botsch & Kobbelt Isotropic Explicit Remeshing (`N` iterations):**
+   Given target edge length `L` (constant or curvature-adaptive `L(x)` bounded by
+   `[L_min, L_max]`):
+   - **Split** edges longer than `(4/3) * L`; project the new midpoint onto `f = 0`
+     (or along the 1D crease curve if splitting a sharp crease edge).
+   - **Collapse** edges shorter than `(4/5) * L` (skipping corners; allowing crease
+     vertices to collapse only along the crease; rejecting collapses that create
+     edges `> (4/3) * L`, flip normals, or violate the exact crossing guard).
+   - **Flip** non-crease interior edges that improve vertex valence toward `6` (and
+     strictly respect normal deviation, min-angle quality, and exact crossing guard).
+   - **Tangential smooth** non-corner vertices:
+     - Smooth interior vertices tangentially toward their 1-ring area-weighted
+       centroid, then project back onto `f(x) = 0` via 2–3 damped Newton steps
+       `p ← p - (f(p) / |∇f(p)|^2) * ∇f(p)` (reject if step exceeds `max_surf_dist`
+       or fails exact crossing guard).
+     - Smooth crease vertices strictly along the tangent of their two incident crease
+       edges, then re-project onto the 2-plane sharp-edge intersection via local
+       2-plane Newton/QEF (keeping `0.0000 mm` crease fidelity!).
+
+**Why having the implicit field makes Stage 3 strictly stronger than PyMeshLab:**
+PyMeshLab's `checksurfdist` can only bound drift against the *input triangle mesh*
+(which still has discretization error) and cannot guarantee 0 self-intersections. In
+`omega-core`, every remesh operation projects directly onto the true analytical
+implicit surface `f(x) = 0` AND is guarded by exact `orient3d` crossing predicates.
+
+---
+
+## 5. Verification Harness & Implementation Milestones
+
+### 5.1 Standard Audit Command
+
+Every meshing PR must be verified with the repo's Go audit tool (`tool/meshreview`),
+which compiles `.gsl` files to welded indexed `.obj` meshes and fails if any body has
+holes, non-manifold edges, flipped edges, collapsed triangles, or exact crossings:
+
+```bash
+./tool/build-fidget.sh --no-prompt && ./tool/build-cli.sh
+go run ./tool/meshreview -algo <algo> -subdivision 6 -bbox 2,14,-13,28,40,13 \
+    -out tmp/review examples/proof/sliver_rim.gsl
+go run ./tool/meshreview -algo <algo> -subdivision 6 -bbox 0,-35,-35,70,35,35 \
+    -out tmp/review examples/proof/inner_fillet_pocket.gsl
+go run ./tool/meshreview -algo <algo> -subdivision 7 \
+    -out tmp/review examples/mechanical/conrod.gsl
+```
+
+### 5.2 Acceptance Gates for the New Pipeline
+
+All three benchmark parts (`sliver_rim.gsl`, `inner_fillet_pocket.gsl`, and
+`conrod.gsl` at depths 6, 7, and 8), plus the existing 19-shape exact crossing suite:
+
+1. **Topology & crossings (hard gate):** `0` open edges, `0` non-manifold edges, `0`
+   flipped edges, `0` collapsed triangles, **`0` exact crossings**.
+2. **Sharp CAD fidelity:**
+   - `inner_fillet_pocket.gsl` (`1.09 mm` cell): pocket rim median deviation
+     `< 0.005 mm` (matching DC's `0.0000 mm` rather than Simplex's `0.023–0.077 mm`).
+   - `sliver_rim.gsl` (`0.41 mm` cell): counterbore rim median crease deviation
+     `< 0.015 mm` (matching `mdc-repair`'s `0.0085 mm` rather than Simplex's
+     `0.100 mm`).
+3. **Fillet smoothness:** `inner_fillet_pocket.gsl` step-fillet max dihedral
+   `<= 35°` (`0` edges `> 45°`, no pinholes or ticks).
+4. **FEA element quality (after Stage 3):**
+   - `min_angle >= 15°` (target `>= 20°` outside unavoidable sub-cell knife-edge tips).
+   - `max_aspect_ratio <= 10` (target `<= 5` on `conrod.gsl`).
+   - Homogeneous element size distribution across flat faces and fillets.
+
+### 5.3 Suggested Issue Breakdown
+
+To keep every PR small, reviewable, and independently testable:
+
+- **Milestone 1 (Stage 1 + 2 core in `fidget-mesh`):** Adaptive isotropic 2:1 MDC +
+  Ju & Udeshi cell-contained splitting and exact-predicate visibility-kernel pullback
+  for crossing cells. Verified on `sliver_rim.gsl`, `inner_fillet_pocket.gsl`, the
+  19-shape suite, and `conrod.gsl` (`0` crossings, `~0.00 mm` sharp rims, smooth
+  fillets).
+- **Milestone 2 (Stage 3a + 3b in `fidget-mesh`):** Crossing-guarded feature-preserving
+  planar-quadric QEM + Botsch & Kobbelt isotropic remeshing with crease lock and
+  implicit `f(x) = 0` Newton projection. Verified for FEA element uniformity, min
+  angle, max AR, sharp-crease retention, and `0` crossings.
+- **Milestone 3 (CLI & default promotion):** Wire options (`--algo`, target edge
+  length / crease angle / remesh iterations) through `internal/rust/render` and
+  `cmd/gsl`, run full benchmarks, and promote the new pipeline to default.
+
+---
+
+## 6. References
+
+- Ju, T., Losasso, F., Schaefer, S., & Warren, J. (2002). *Dual Contouring of
+  Hermite Data.* ACM SIGGRAPH 2002.
+- Botsch, M., & Kobbelt, L. (2004). *A Remeshing Approach to Multiresolution
+  Modeling.* Symposium on Geometry Processing (SGP 2004).
+- Ju, T., & Udeshi, T. (2006). *Intersection-Free Contouring on an Octree Grid.*
+  Pacific Graphics / The Visual Computer.
+- Schaefer, S., Ju, T., & Warren, J. (2007). *Manifold Dual Contouring.* IEEE TVCG.
+- Garland, M., & Heckbert, P. S. (1997). *Surface Simplification Using Quadric Error
+  Metrics.* ACM SIGGRAPH 1997.
+- Shewchuk, J. R. (1997). *Adaptive Precision Floating-Point Arithmetic and Fast
+  Robust Geometric Predicates.* Discrete & Computational Geometry.
+- Keeter, M. J. (2020). *Massively Parallel Rendering of Complex Closed-Form
+  Implicit Surfaces.* ACM SIGGRAPH 2020 (`libfive`).
