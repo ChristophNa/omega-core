@@ -50,6 +50,11 @@ pub const DEFAULT_MAX_EXTRA_DEPTH: u8 = 2;
 /// that triggers targeted local refinement above `d_base`.
 pub const DEFAULT_QEF_REFINE_THRESHOLD: f64 = 0.055;
 
+/// Default gradient-normalized surface error threshold (`|f(v)| / (|∇f| * h)`)
+/// that triggers targeted local refinement up to `d_max` on curved rounds and
+/// fillets (sharp creases have `|f(p_qef)| ≈ 0` and are not over-refined).
+pub const DEFAULT_SURF_ERR_REFINE_THRESHOLD: f64 = 0.055;
+
 /// Default clamping margin for edge crossings along grid edges (in `[0, 1]`
 /// edge-local units) so crossings stay strictly interior to their edge.
 pub const EDGE_CROSSING_EPS: f64 = 1e-4;
@@ -123,6 +128,10 @@ pub(crate) struct IsotropicTransform {
     pub(crate) mat_f32: Matrix4<f32>,
     /// Canonical `[-1, 1]^3` -> model space matrix (`f64` for exact coords).
     pub(crate) mat_f64: Matrix4<f64>,
+    /// Conformal 3×3 linear part (`M^T M = half_extent^2 * I`).
+    pub(crate) linear_f64: Matrix3<f64>,
+    /// World-space cube center (translation column of `mat_f64`).
+    pub(crate) center_f64: Vector3<f64>,
     /// Uniform cube half-extent in world units (`cube_size = 2 * half_extent`).
     pub(crate) half_extent: f64,
     /// `true` iff `det(linear_f64) < 0` (orientation-reversing transform).
@@ -174,6 +183,7 @@ impl IsotropicTransform {
         }
 
         let linear_f64 = Matrix3::from_columns(&[n0, n1, n2]);
+        let center_f64 = Vector3::new(mf[(0, 3)], mf[(1, 3)], mf[(2, 3)]);
         let det = linear_f64.determinant();
         let reflected = det < 0.0;
         let off_diag_tol = 1e-12 * max_s;
@@ -187,6 +197,8 @@ impl IsotropicTransform {
         Self {
             mat_f32: iso_f32,
             mat_f64: iso_f64,
+            linear_f64,
+            center_f64,
             half_extent: max_s,
             reflected,
             axis_aligned,
@@ -285,6 +297,41 @@ impl IsotropicTransform {
         out
     }
 
+    /// Maps a world-space point `p` back to canonical `[-1, 1]^3` coordinates.
+    #[inline]
+    pub(crate) fn world_to_canon(&self, p: [f64; 3]) -> [f32; 3] {
+        let d = Vector3::new(p[0], p[1], p[2]) - self.center_f64;
+        let inv_s2 = 1.0 / (self.half_extent * self.half_extent);
+        let c = self.linear_f64.transpose() * d * inv_s2;
+        [c.x as f32, c.y as f32, c.z as f32]
+    }
+
+    /// Maps a canonical gradient `∇_canon f` to the true world-space gradient
+    /// `∇_world f = M^{-T} ∇_canon f = (1 / half_extent^2) * M * ∇_canon f`.
+    #[inline]
+    pub(crate) fn canon_grad_to_world(&self, g: [f32; 3]) -> [f64; 3] {
+        let gv = Vector3::new(g[0] as f64, g[1] as f64, g[2] as f64);
+        let inv_s2 = 1.0 / (self.half_extent * self.half_extent);
+        let w = self.linear_f64 * gv * inv_s2;
+        [w.x, w.y, w.z]
+    }
+
+    /// Maps a cell's `(depth, coord)` and local `[0, 1]^3` offset to canonical
+    /// `[-1, 1]^3` coordinates.
+    #[inline]
+    pub(crate) fn cell_local_to_canon(
+        depth: u8,
+        coord: [u32; 3],
+        local: [f64; 3],
+    ) -> [f32; 3] {
+        let inv = 2.0 / ((1u64 << depth) as f64);
+        [
+            (-1.0 + (coord[0] as f64 + local[0]) * inv) as f32,
+            (-1.0 + (coord[1] as f64 + local[1]) * inv) as f32,
+            (-1.0 + (coord[2] as f64 + local[2]) * inv) as f32,
+        ]
+    }
+
     /// Uniform cell edge length at `depth` in world units.
     #[inline]
     pub(crate) fn cell_size(&self, depth: u8) -> f64 {
@@ -345,10 +392,17 @@ pub(crate) struct SheetComponent {
     /// around `∂C`. For each consecutive pair `(e_a, e_b)` (wrapping around),
     /// the outward-facing cell-contained triangle is `[p(e_a), v_sheet, p(e_b)]`.
     pub(crate) loop_edges: ArrayVec<u8, 12>,
-    /// QEF solution position in cell-local `[0, 1]^3` coordinates.
+    /// Vertex position in cell-local `[0, 1]^3` coordinates (after sharp QEF
+    /// solve and optional damped cell-clamped Newton projection).
     pub(crate) local_pos: [f64; 3],
     /// Quantized `f32` world-space position (strictly inside cell in `f32`).
     pub(crate) world_pos_f32: [f32; 3],
+    /// Numerical rank (`0..=3`) of the QEF normal matrix.
+    pub(crate) qef_rank: u8,
+    /// `true` iff the unconstrained QEF optimum fell outside `[eps, 1 - eps]^3`.
+    pub(crate) qef_clamped: bool,
+    /// Dimensionless RMS plane residual from the sharp QEF solver.
+    pub(crate) qef_rms: f64,
 }
 
 /// Per-leaf geometry and topology data.
@@ -364,6 +418,11 @@ pub(crate) struct LeafData {
     pub(crate) has_saddle_face: bool,
     /// Max RMS QEF residual across all sheets in this cell.
     pub(crate) max_rms_residual: f64,
+    /// Max pre-Newton gradient-normalized surface error `|f(p_qef)| / (|∇f| * h)`
+    /// across all sheets in this cell (in dimensionless cell units).
+    pub(crate) max_surf_err: f64,
+    /// `true` iff any sheet's unconstrained QEF was clamped to `[eps, 1 - eps]^3`.
+    pub(crate) any_clamped: bool,
     /// `true` iff any sheet's unconstrained QEF extrapolated far outside.
     pub(crate) any_extrapolated_far: bool,
 }
@@ -1278,6 +1337,7 @@ impl AdaptiveOctree {
         self.ensure_edges(feval, &edge_keys);
         self.ensure_face_centers(feval, &face_keys);
 
+        let mut populated_leaf_ids = Vec::with_capacity(leaf_ids.len());
         for (&id, &mask) in leaf_ids.iter().zip(masks.iter()) {
             let depth = self.nodes[id].depth;
             let coord = self.nodes[id].coord;
@@ -1295,6 +1355,278 @@ impl AdaptiveOctree {
             }
             let leaf_data = self.build_leaf_data(depth, coord, mask);
             self.nodes[id].kind = NodeKind::Leaf(Box::new(leaf_data));
+            populated_leaf_ids.push(id);
+        }
+
+        // Batch-measure pre-Newton surface error |f(p_qef)| / (|∇f| * h) on all
+        // newly populated leaves (used by Stage 1 surface-error refinement) and
+        // apply damped cell-clamped Newton projection onto f = 0 for vertices
+        // drifting off curved rounds/fillets without smearing sharp creases.
+        self.measure_and_project_leaves(feval, &populated_leaf_ids);
+    }
+
+    /// Measures gradient-normalized surface error at each sheet's QEF vertex
+    /// and applies up to 3 damped, cell-clamped Newton steps onto `f = 0` for
+    /// off-surface curved/clamped vertices while leaving sharp `f(p_qef) ≈ 0`
+    /// creases untouched.
+    fn measure_and_project_leaves<F: Function + RenderHints + Clone>(
+        &mut self,
+        feval: &mut FieldEval<'_, F>,
+        leaf_ids: &[usize],
+    ) {
+        if leaf_ids.is_empty() {
+            return;
+        }
+        struct Entry {
+            node_id: usize,
+            sheet_idx: usize,
+            depth: u8,
+            coord: [u32; 3],
+            pos: [f64; 3],
+            cur_f: f64,
+            cur_grad: [f64; 3],
+            cur_gnorm: f64,
+            active: bool,
+            damp: f64,
+        }
+
+        let eps = self.qef_eps.clamp(1e-7, 0.49);
+        let lo = eps;
+        let hi = 1.0 - eps;
+
+        let mut entries = Vec::with_capacity(leaf_ids.len());
+        let mut xs = Vec::with_capacity(leaf_ids.len());
+        let mut ys = Vec::with_capacity(leaf_ids.len());
+        let mut zs = Vec::with_capacity(leaf_ids.len());
+
+        for &id in leaf_ids {
+            let depth = self.nodes[id].depth;
+            let coord = self.nodes[id].coord;
+            let NodeKind::Leaf(leaf) = &self.nodes[id].kind else {
+                continue;
+            };
+            for (si, sheet) in leaf.sheets.iter().enumerate() {
+                let c = IsotropicTransform::cell_local_to_canon(
+                    depth,
+                    coord,
+                    sheet.local_pos,
+                );
+                xs.push(c[0]);
+                ys.push(c[1]);
+                zs.push(c[2]);
+                entries.push(Entry {
+                    node_id: id,
+                    sheet_idx: si,
+                    depth,
+                    coord,
+                    pos: sheet.local_pos,
+                    cur_f: 0.0,
+                    cur_grad: [0.0; 3],
+                    cur_gnorm: 0.0,
+                    active: false,
+                    damp: 1.0,
+                });
+            }
+        }
+        if entries.is_empty() {
+            return;
+        }
+
+        // Initial batched evaluation at QEF vertices.
+        const CHUNK: usize = 4096;
+        let mut init_grads = Vec::with_capacity(entries.len());
+        for start in (0..entries.len()).step_by(CHUNK) {
+            let end = (start + CHUNK).min(entries.len());
+            init_grads.extend(feval.eval_grads(
+                &xs[start..end],
+                &ys[start..end],
+                &zs[start..end],
+            ));
+        }
+
+        let mut any_active = false;
+        for (entry, g) in entries.iter_mut().zip(init_grads.iter()) {
+            let gn = ((g.dx as f64).powi(2)
+                + (g.dy as f64).powi(2)
+                + (g.dz as f64).powi(2))
+            .sqrt();
+            let canon_h = 2.0 / ((1u64 << entry.depth) as f64);
+            if !g.v.is_finite() || !gn.is_finite() || !(gn > 1e-12) {
+                continue;
+            }
+            let surf_err_cells = (g.v as f64).abs() / (gn * canon_h);
+            entry.cur_f = g.v as f64;
+            entry.cur_grad = [g.dx as f64, g.dy as f64, g.dz as f64];
+            entry.cur_gnorm = gn;
+
+            if let NodeKind::Leaf(leaf) = &mut self.nodes[entry.node_id].kind {
+                if surf_err_cells > leaf.max_surf_err {
+                    leaf.max_surf_err = surf_err_cells;
+                }
+                let sh = &leaf.sheets[entry.sheet_idx];
+                // Preserve sharp unclamped QEF creases/corners that already sit
+                // tightly on f = 0; project smooth/curved or clamped vertices
+                // that drifted off the zero level set.
+                let is_tight_sharp_crease = sh.qef_rank >= 2
+                    && !sh.qef_clamped
+                    && sh.qef_rms < 0.005
+                    && surf_err_cells < 0.01;
+                if !is_tight_sharp_crease && surf_err_cells > 0.002 {
+                    entry.active = true;
+                    any_active = true;
+                }
+            }
+        }
+
+        // Up to 3 vectorized damped cell-clamped Newton iterations onto f = 0.
+        if any_active {
+            let mut active_indices: Vec<usize> = Vec::new();
+            let mut cand_pos: Vec<[f64; 3]> = Vec::new();
+            let mut cxs: Vec<f32> = Vec::new();
+            let mut cys: Vec<f32> = Vec::new();
+            let mut czs: Vec<f32> = Vec::new();
+
+            for _iter in 0..3 {
+                active_indices.clear();
+                cand_pos.clear();
+                cxs.clear();
+                cys.clear();
+                czs.clear();
+
+                for (ei, entry) in entries.iter().enumerate() {
+                    if !entry.active {
+                        continue;
+                    }
+                    let canon_h = 2.0 / ((1u64 << entry.depth) as f64);
+                    let gn2 = entry.cur_gnorm * entry.cur_gnorm;
+                    if !(gn2 > 1e-24) {
+                        continue;
+                    }
+                    // Step in cell-local [0, 1]^3 units:
+                    // delta_canon = -(f / |∇_canon f|^2) * ∇_canon f
+                    // delta_local = delta_canon / canon_h
+                    let scale = -entry.damp * entry.cur_f / (gn2 * canon_h);
+                    let mut dl = [
+                        entry.cur_grad[0] * scale,
+                        entry.cur_grad[1] * scale,
+                        entry.cur_grad[2] * scale,
+                    ];
+                    let dl_norm =
+                        (dl[0] * dl[0] + dl[1] * dl[1] + dl[2] * dl[2]).sqrt();
+                    if !(dl_norm > 1e-7) || !dl_norm.is_finite() {
+                        continue;
+                    }
+                    if dl_norm > 0.35 {
+                        let s = 0.35 / dl_norm;
+                        dl[0] *= s;
+                        dl[1] *= s;
+                        dl[2] *= s;
+                    }
+                    let np = [
+                        (entry.pos[0] + dl[0]).clamp(lo, hi),
+                        (entry.pos[1] + dl[1]).clamp(lo, hi),
+                        (entry.pos[2] + dl[2]).clamp(lo, hi),
+                    ];
+                    let moved = ((np[0] - entry.pos[0]).powi(2)
+                        + (np[1] - entry.pos[1]).powi(2)
+                        + (np[2] - entry.pos[2]).powi(2))
+                    .sqrt();
+                    if moved <= 1e-7 {
+                        continue;
+                    }
+                    let c = IsotropicTransform::cell_local_to_canon(
+                        entry.depth,
+                        entry.coord,
+                        np,
+                    );
+                    active_indices.push(ei);
+                    cand_pos.push(np);
+                    cxs.push(c[0]);
+                    cys.push(c[1]);
+                    czs.push(c[2]);
+                }
+
+                if active_indices.is_empty() {
+                    break;
+                }
+
+                let mut next_grads = Vec::with_capacity(active_indices.len());
+                for start in (0..active_indices.len()).step_by(CHUNK) {
+                    let end = (start + CHUNK).min(active_indices.len());
+                    next_grads.extend(feval.eval_grads(
+                        &cxs[start..end],
+                        &cys[start..end],
+                        &czs[start..end],
+                    ));
+                }
+
+                for ((&ei, &np), g) in active_indices
+                    .iter()
+                    .zip(cand_pos.iter())
+                    .zip(next_grads.iter())
+                {
+                    let entry = &mut entries[ei];
+                    let new_f = g.v as f64;
+                    let new_gn = ((g.dx as f64).powi(2)
+                        + (g.dy as f64).powi(2)
+                        + (g.dz as f64).powi(2))
+                    .sqrt();
+                    if new_f.is_finite()
+                        && new_f.abs() < entry.cur_f.abs()
+                    {
+                        entry.pos = np;
+                        entry.cur_f = new_f;
+                        if new_gn.is_finite() && new_gn > 1e-12 {
+                            entry.cur_grad =
+                                [g.dx as f64, g.dy as f64, g.dz as f64];
+                            entry.cur_gnorm = new_gn;
+                            let canon_h = 2.0 / ((1u64 << entry.depth) as f64);
+                            if new_f.abs() / (new_gn * canon_h) <= 0.001 {
+                                entry.active = false;
+                            }
+                        } else {
+                            entry.active = false;
+                        }
+                    } else {
+                        // Overshot a curved crest/ridge: damp step and retry.
+                        entry.damp *= 0.5;
+                    }
+                }
+            }
+
+            // Write back projected positions and refresh f32 coordinates.
+            let mut touched_multi: HashSet<usize> = HashSet::new();
+            for entry in &entries {
+                let NodeKind::Leaf(leaf) =
+                    &mut self.nodes[entry.node_id].kind
+                else {
+                    continue;
+                };
+                let sh = &mut leaf.sheets[entry.sheet_idx];
+                if sh.local_pos != entry.pos {
+                    sh.local_pos = entry.pos;
+                    sh.world_pos_f32 = self.transform.cell_local_to_world_f32(
+                        entry.depth,
+                        entry.coord,
+                        entry.pos,
+                    );
+                    if leaf.sheets.len() > 1 {
+                        touched_multi.insert(entry.node_id);
+                    }
+                }
+            }
+            for id in touched_multi {
+                let depth = self.nodes[id].depth;
+                let coord = self.nodes[id].coord;
+                if let NodeKind::Leaf(leaf) = &mut self.nodes[id].kind {
+                    ensure_distinct_sheet_f32(
+                        &self.transform,
+                        depth,
+                        coord,
+                        &mut leaf.sheets,
+                    );
+                }
+            }
         }
     }
 
@@ -1361,6 +1693,7 @@ impl AdaptiveOctree {
         let mut edge_to_sheet = [u8::MAX; 12];
         let mut sheets = ArrayVec::<SheetComponent, 4>::new();
         let mut max_rms_residual = 0.0f64;
+        let mut any_clamped = false;
         let mut any_extrapolated_far = false;
 
         for start_e in 0..12u8 {
@@ -1395,12 +1728,16 @@ impl AdaptiveOctree {
                 self.transform.cell_local_to_world_f32(depth, coord, sol.pos);
 
             max_rms_residual = max_rms_residual.max(sol.rms_residual);
+            any_clamped |= sol.clamped;
             any_extrapolated_far |= sol.extrapolated_far;
 
             sheets.push(SheetComponent {
                 loop_edges,
                 local_pos: sol.pos,
                 world_pos_f32,
+                qef_rank: sol.rank,
+                qef_clamped: sol.clamped,
+                qef_rms: sol.rms_residual,
             });
         }
 
@@ -1415,6 +1752,8 @@ impl AdaptiveOctree {
             edge_to_sheet,
             has_saddle_face,
             max_rms_residual,
+            max_surf_err: 0.0,
+            any_clamped,
             any_extrapolated_far,
         }
     }
@@ -1444,7 +1783,6 @@ impl AdaptiveOctree {
 
             let mut to_subdivide: Vec<(usize, bool)> = Vec::new();
             let mut same_sign_candidates: Vec<(usize, bool)> = Vec::new();
-            let mut subcell_curve_candidates: Vec<usize> = Vec::new();
 
             for &(id, from_same_sign) in &queue {
                 let depth = self.nodes[id].depth;
@@ -1455,17 +1793,24 @@ impl AdaptiveOctree {
                                 || leaf.has_saddle_face
                                 || leaf.max_rms_residual
                                     > self.qef_refine_threshold
+                                || leaf.max_surf_err
+                                    > DEFAULT_SURF_ERR_REFINE_THRESHOLD
+                                || (leaf.any_clamped
+                                    && leaf.max_surf_err > 0.015)
                                 || (leaf.any_extrapolated_far
                                     && leaf.max_rms_residual > 0.015);
                             if needs_refine {
                                 to_subdivide.push((id, from_same_sign));
                             }
-                        } else if from_same_sign && depth < d_sub_limit {
+                        } else if from_same_sign
+                            && depth < d_sub_limit
+                            && leaf.max_surf_err > 0.15
+                        {
                             // Newly discovered sub-cell curved features (e.g.,
-                            // a 0.2 mm needle first hit at d_max + 1) may have
-                            // only 1 corner inside, giving a circumscribed
-                            // square whose QEF vertex sits far off f(x) = 0.
-                            subcell_curve_candidates.push(id);
+                            // a 0.2 mm needle first hit at d_max + 1) whose
+                            // pre-Newton QEF vertex sat far off f(x) = 0
+                            // (`|f(p_qef)| / (|∇f| * h) > 0.15`).
+                            to_subdivide.push((id, true));
                         }
                     }
                     NodeKind::Empty {
@@ -1483,50 +1828,6 @@ impl AdaptiveOctree {
                         }
                     }
                     _ => {}
-                }
-            }
-
-            // Refine newly discovered sub-cell features only when any sheet's
-            // QEF vertex sits far off f(x) = 0 in gradient-normalized units
-            // (`|f(p)| / |∇_canon f(p)| > 0.15 * canon_cell_h`), which is
-            // invariant to field scaling and skips sharp CAD corners where
-            // f(p_qef) == 0.
-            if !subcell_curve_candidates.is_empty() {
-                let mut sample_leaf_idx =
-                    Vec::with_capacity(subcell_curve_candidates.len());
-                let mut xs = Vec::with_capacity(subcell_curve_candidates.len());
-                let mut ys = Vec::with_capacity(subcell_curve_candidates.len());
-                let mut zs = Vec::with_capacity(subcell_curve_candidates.len());
-                for &id in &subcell_curve_candidates {
-                    let depth = self.nodes[id].depth;
-                    let coord = self.nodes[id].coord;
-                    let NodeKind::Leaf(leaf) = &self.nodes[id].kind else {
-                        unreachable!()
-                    };
-                    let inv = 2.0 / ((1u64 << depth) as f64);
-                    for sheet in &leaf.sheets {
-                        let lp = sheet.local_pos;
-                        sample_leaf_idx.push(id);
-                        xs.push((-1.0 + (coord[0] as f64 + lp[0]) * inv) as f32);
-                        ys.push((-1.0 + (coord[1] as f64 + lp[1]) * inv) as f32);
-                        zs.push((-1.0 + (coord[2] as f64 + lp[2]) * inv) as f32);
-                    }
-                }
-                let grads = feval.eval_grads(&xs, &ys, &zs);
-                let mut flagged_curve = HashSet::new();
-                for (&id, &g) in sample_leaf_idx.iter().zip(grads.iter()) {
-                    let gn =
-                        (g.dx * g.dx + g.dy * g.dy + g.dz * g.dz).sqrt();
-                    let canon_h =
-                        2.0 / ((1u64 << self.nodes[id].depth) as f32);
-                    if gn > 1e-12
-                        && gn.is_finite()
-                        && g.v.is_finite()
-                        && g.v.abs() > 0.15 * canon_h * gn
-                        && flagged_curve.insert(id)
-                    {
-                        to_subdivide.push((id, true));
-                    }
                 }
             }
 

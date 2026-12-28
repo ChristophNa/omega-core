@@ -13,7 +13,9 @@
 use fidget_core::{
     context::Tree,
     render::{CancelToken, ThreadPool},
-    vm::VmShape,
+    shape::{Shape, ShapeBulkEval, ShapeVars},
+    types::Grad,
+    vm::{VmFunction, VmShape},
 };
 use fidget_mesh::{
     Mesh,
@@ -161,23 +163,26 @@ struct MeshAudit {
     non_manifold_edges: usize,
     flipped_edges: usize,
     collapsed_tris: usize,
+    isolated_folds: usize,
     crossings: usize,
     signed_volume: f64,
 }
 
 fn audit_mesh(mesh: &Mesh) -> MeshAudit {
     type Key = [u32; 3];
-    let mut edges: HashMap<(Key, Key), (usize, i32)> =
+    let mut edges: HashMap<(Key, Key), (usize, i32, [usize; 2])> =
         HashMap::with_capacity(mesh.triangles.len() * 3 / 2);
     let mut collapsed_tris = 0usize;
     let mut signed_volume = 0.0f64;
 
     let mut tri_pts: Vec<[[f32; 3]; 3]> =
         Vec::with_capacity(mesh.triangles.len());
+    let mut unit_normals: Vec<Option<[f64; 3]>> =
+        Vec::with_capacity(mesh.triangles.len());
     let mut boxes: Vec<([f32; 3], [f32; 3])> =
         Vec::with_capacity(mesh.triangles.len());
 
-    for t in &mesh.triangles {
+    for (ti, t) in mesh.triangles.iter().enumerate() {
         let va = mesh.vertices[t.x];
         let vb = mesh.vertices[t.y];
         let vc = mesh.vertices[t.z];
@@ -211,6 +216,26 @@ fn audit_mesh(mesh: &Mesh) -> MeshAudit {
             collapsed_tris += 1;
         }
 
+        let ab64 = [
+            b[0] as f64 - a[0] as f64,
+            b[1] as f64 - a[1] as f64,
+            b[2] as f64 - a[2] as f64,
+        ];
+        let ac64 = [
+            c[0] as f64 - a[0] as f64,
+            c[1] as f64 - a[1] as f64,
+            c[2] as f64 - a[2] as f64,
+        ];
+        let nx = ab64[1] * ac64[2] - ab64[2] * ac64[1];
+        let ny = ab64[2] * ac64[0] - ab64[0] * ac64[2];
+        let nz = ab64[0] * ac64[1] - ab64[1] * ac64[0];
+        let nlen = (nx * nx + ny * ny + nz * nz).sqrt();
+        unit_normals.push(if nlen > 0.0 && nlen.is_finite() {
+            Some([nx / nlen, ny / nlen, nz / nlen])
+        } else {
+            None
+        });
+
         let ks = [ka, kb, kc];
         for e in 0..3 {
             let mut u = ks[e];
@@ -224,7 +249,10 @@ fn audit_mesh(mesh: &Mesh) -> MeshAudit {
                 std::mem::swap(&mut u, &mut w);
                 -1
             };
-            let st = edges.entry((u, w)).or_insert((0, 0));
+            let st = edges.entry((u, w)).or_insert((0, 0, [0, 0]));
+            if st.0 < 2 {
+                st.2[st.0] = ti;
+            }
             st.0 += 1;
             st.1 += dir;
         }
@@ -240,18 +268,31 @@ fn audit_mesh(mesh: &Mesh) -> MeshAudit {
             / 6.0;
     }
 
+    let cos95 = 95.0_f64.to_radians().cos();
+    let mut bad_nb = vec![0u8; mesh.triangles.len()];
     let mut open_edges = 0usize;
     let mut non_manifold_edges = 0usize;
     let mut flipped_edges = 0usize;
-    for (_, &(uses, net)) in &edges {
+    for (_, &(uses, net, inc)) in &edges {
         if uses == 1 {
             open_edges += 1;
         } else if uses != 2 {
             non_manifold_edges += 1;
-        } else if net != 0 {
-            flipped_edges += 1;
+        } else {
+            if net != 0 {
+                flipped_edges += 1;
+            }
+            if let (Some(n0), Some(n1)) =
+                (unit_normals[inc[0]], unit_normals[inc[1]])
+            {
+                if n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] < cos95 {
+                    bad_nb[inc[0]] = bad_nb[inc[0]].saturating_add(1);
+                    bad_nb[inc[1]] = bad_nb[inc[1]].saturating_add(1);
+                }
+            }
         }
     }
+    let isolated_folds = bad_nb.into_iter().filter(|&c| c >= 2).count();
 
     // Exact crossing audit using spatial grid (or brute force for tiny meshes).
     let mut crossings = 0usize;
@@ -306,8 +347,125 @@ fn audit_mesh(mesh: &Mesh) -> MeshAudit {
         non_manifold_edges,
         flipped_edges,
         collapsed_tris,
+        isolated_folds,
         crossings,
         signed_volume,
+    }
+}
+
+struct SdfAudit {
+    inv_tris: usize,
+    p95_err: f64,
+    max_err: f64,
+}
+
+fn audit_sdf(mesh: &Mesh, tree: Tree) -> SdfAudit {
+    let shape = VmShape::from(tree);
+    let tape = shape.grad_slice_tape(Default::default());
+    let mut eval_g = Shape::<VmFunction>::new_grad_slice_eval();
+    let vars = ShapeVars::<f32>::new();
+
+    // 1. Vertex |f(v)| / |∇f(v)|
+    let vx: Vec<Grad> = mesh
+        .vertices
+        .iter()
+        .map(|v| Grad::new(v.x, 1.0, 0.0, 0.0))
+        .collect();
+    let vy: Vec<Grad> = mesh
+        .vertices
+        .iter()
+        .map(|v| Grad::new(v.y, 0.0, 1.0, 0.0))
+        .collect();
+    let vz: Vec<Grad> = mesh
+        .vertices
+        .iter()
+        .map(|v| Grad::new(v.z, 0.0, 0.0, 1.0))
+        .collect();
+    let vgrads = eval_g
+        .eval_raw(
+            &tape,
+            &vx,
+            &vy,
+            &vz,
+            None,
+            ShapeBulkEval::<<VmFunction as fidget_core::eval::Function>::GradSliceEval>::var_value(&vars),
+        )
+        .unwrap();
+    let mut errs: Vec<f64> = Vec::with_capacity(vgrads.len());
+    for g in vgrads.iter() {
+        let gn = ((g.dx as f64).powi(2)
+            + (g.dy as f64).powi(2)
+            + (g.dz as f64).powi(2))
+        .sqrt();
+        if gn > 1e-6 && gn.is_finite() && g.v.is_finite() {
+            errs.push((g.v as f64).abs() / gn);
+        }
+    }
+    errs.sort_by(|a, b| a.total_cmp(b));
+    let p95_err = if errs.is_empty() {
+        0.0
+    } else {
+        errs[((errs.len() - 1) as f64 * 0.95) as usize]
+    };
+    let max_err = errs.last().copied().unwrap_or(0.0);
+
+    // 2. Triangle centroid n_tri · ∇f(centroid) <= 0
+    let mut cx = Vec::with_capacity(mesh.triangles.len());
+    let mut cy = Vec::with_capacity(mesh.triangles.len());
+    let mut cz = Vec::with_capacity(mesh.triangles.len());
+    let mut normals = Vec::with_capacity(mesh.triangles.len());
+    for t in &mesh.triangles {
+        let a = mesh.vertices[t.x];
+        let b = mesh.vertices[t.y];
+        let c = mesh.vertices[t.z];
+        cx.push(Grad::new((a.x + b.x + c.x) / 3.0, 1.0, 0.0, 0.0));
+        cy.push(Grad::new((a.y + b.y + c.y) / 3.0, 0.0, 1.0, 0.0));
+        cz.push(Grad::new((a.z + b.z + c.z) / 3.0, 0.0, 0.0, 1.0));
+        let ab = [
+            b.x as f64 - a.x as f64,
+            b.y as f64 - a.y as f64,
+            b.z as f64 - a.z as f64,
+        ];
+        let ac = [
+            c.x as f64 - a.x as f64,
+            c.y as f64 - a.y as f64,
+            c.z as f64 - a.z as f64,
+        ];
+        normals.push([
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ]);
+    }
+    let cgrads = eval_g
+        .eval_raw(
+            &tape,
+            &cx,
+            &cy,
+            &cz,
+            None,
+            ShapeBulkEval::<<VmFunction as fidget_core::eval::Function>::GradSliceEval>::var_value(&vars),
+        )
+        .unwrap();
+    let mut inv_tris = 0usize;
+    for (n, g) in normals.iter().zip(cgrads.iter()) {
+        let gn = ((g.dx as f64).powi(2)
+            + (g.dy as f64).powi(2)
+            + (g.dz as f64).powi(2))
+        .sqrt();
+        if gn <= 1e-6 || !gn.is_finite() {
+            continue;
+        }
+        let dot = n[0] * g.dx as f64 + n[1] * g.dy as f64 + n[2] * g.dz as f64;
+        if !(dot > 0.0) {
+            inv_tris += 1;
+        }
+    }
+
+    SdfAudit {
+        inv_tris,
+        p95_err,
+        max_err,
     }
 }
 
@@ -343,6 +501,7 @@ fn assert_clean(name: &str, mesh: &Mesh, want_vol: f64, rel_tol: f64) {
     assert_eq!(a.non_manifold_edges, 0, "{name}: non-manifold edges: {a:?}");
     assert_eq!(a.flipped_edges, 0, "{name}: flipped edges: {a:?}");
     assert_eq!(a.collapsed_tris, 0, "{name}: collapsed tris: {a:?}");
+    assert_eq!(a.isolated_folds, 0, "{name}: isolated folds: {a:?}");
     assert_eq!(a.crossings, 0, "{name}: crossings: {a:?}");
     assert!(
         a.signed_volume > 0.0,
@@ -515,6 +674,73 @@ fn cylinder_rims_and_tilted_wedges() {
 }
 
 #[test]
+fn tilted_acute_wedges_are_fold_and_inversion_free() {
+    // Matches cmd/compile/testdata/mesh/wedge{60,30,10,05}.gsl:
+    // rotateZ(rotateY(rotateX(wedge, 0.22), -0.35), 0.19)
+    let rot_z = nalgebra::Rotation3::from_axis_angle(
+        &nalgebra::Vector3::z_axis(),
+        -0.19_f64,
+    );
+    let rot_y = nalgebra::Rotation3::from_axis_angle(
+        &nalgebra::Vector3::y_axis(),
+        0.35_f64,
+    );
+    let rot_x = nalgebra::Rotation3::from_axis_angle(
+        &nalgebra::Vector3::x_axis(),
+        -0.22_f64,
+    );
+    let r = rot_x * rot_y * rot_z;
+    let m = r.matrix();
+    let px = Tree::x() * (m[(0, 0)] as f32)
+        + Tree::y() * (m[(0, 1)] as f32)
+        + Tree::z() * (m[(0, 2)] as f32);
+    let py = Tree::x() * (m[(1, 0)] as f32)
+        + Tree::y() * (m[(1, 1)] as f32)
+        + Tree::z() * (m[(1, 2)] as f32);
+    let pz = Tree::x() * (m[(2, 0)] as f32)
+        + Tree::y() * (m[(2, 1)] as f32)
+        + Tree::z() * (m[(2, 2)] as f32);
+
+    for &(angle_deg, rel_tol) in &[
+        (60.0f64, 0.005),
+        (30.0, 0.005),
+        (10.0, 0.02),
+        (5.0, 0.035),
+    ] {
+        let half = 0.5 * angle_deg.to_radians();
+        let s = half.sin() as f32;
+        let c = half.cos() as f32;
+        let top = (px.clone() - 6.0) * s + py.clone() * c;
+        let bot = (px.clone() - 6.0) * s - py.clone() * c;
+        let wedge = top
+            .max(bot)
+            .max(Tree::constant(-6.0) - px.clone())
+            .max(pz.clone().abs() - 5.0);
+        let shape = VmShape::from(wedge.clone());
+        let bound = shape.try_into().unwrap();
+        let m_mat = bbox_matrix([-16.0; 3], [16.0; 3]);
+        let (mw, stats) = mesh_certified_mdc_with_stats(
+            &bound,
+            &CertifiedMdcSettings {
+                depth: 5,
+                world_to_model: m_mat,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let want_vol = 12.0 * 12.0 * half.tan() * 10.0;
+        let label = format!("tilted_wedge_{angle_deg}");
+        assert_clean(&label, &mw, want_vol, rel_tol);
+        let sdf = audit_sdf(&mw, wedge);
+        assert_eq!(
+            sdf.inv_tris, 0,
+            "{label}: expected 0 SDF-inverted tris, got {} (stats={stats:?})",
+            sdf.inv_tris
+        );
+    }
+}
+
+#[test]
 fn thin_walls_and_grazing_plane() {
     // 0.5 mm plate centered at z = 0.43 (sub-cell at depth 5)
     let plate = (Tree::z() - 0.43)
@@ -574,6 +800,15 @@ fn sliver_rim_repro_clean_and_sharp() {
         assert_clean(&format!("sliver_rim_d{depth}"), &mesh, 0.0, 1.0);
         assert_eq!(stats.remaining_crossings, 0);
         assert_eq!(stats.remaining_collapsed, 0);
+        assert_eq!(stats.remaining_folded, 0);
+        let sdf = audit_sdf(&mesh, sliver_rim_tree());
+        assert_eq!(sdf.inv_tris, 0, "sliver_rim_d{depth}: inverted tris");
+        assert!(
+            sdf.p95_err < 0.005 && sdf.max_err < 0.02,
+            "sliver_rim_d{depth}: off-surface drift p95={:.5} max={:.5}",
+            sdf.p95_err,
+            sdf.max_err
+        );
 
         // Measure sharp counterbore rim deviation along the intersection circle
         // x = 13.0, (y - 26.4)^2 + z^2 = 6.6^2 (on the open side y < 27.5).
@@ -646,6 +881,15 @@ fn inner_fillet_pocket_repro_clean_sharp_and_smooth() {
     assert_clean("inner_fillet_pocket_d6", &mesh, 0.0, 1.0);
     assert_eq!(stats.remaining_crossings, 0);
     assert_eq!(stats.remaining_collapsed, 0);
+    assert_eq!(stats.remaining_folded, 0);
+    let sdf = audit_sdf(&mesh, inner_fillet_pocket_tree());
+    assert_eq!(sdf.inv_tris, 0, "inner_fillet_pocket_d6: inverted tris");
+    assert!(
+        sdf.p95_err < 0.01 && sdf.max_err < 0.03,
+        "inner_fillet_pocket_d6: off-surface drift p95={:.5} max={:.5}",
+        sdf.p95_err,
+        sdf.max_err
+    );
 
     // Measure:
     // 1. Sharp pocket rim median deviation at z = +-7.0, bigEye = 4.0 (r = 32.0)

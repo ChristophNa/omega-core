@@ -115,6 +115,9 @@ pub struct CertifiedMdcStats {
     pub remaining_crossings: usize,
     /// Number of `f32`-collapsed triangles remaining (0 when certified).
     pub remaining_collapsed: usize,
+    /// Number of folded or SDF-normal-inverted triangles remaining (0 when
+    /// certified).
+    pub remaining_folded: usize,
 }
 
 /// Meshes an implicit surface using Adaptive Isotropic Manifold Dual Contouring
@@ -168,13 +171,20 @@ pub fn mesh_certified_mdc_with_stats<F: Function + RenderHints + Clone>(
     }
 
     const MAX_STAGE2_PASSES: usize = 16;
+    let mut split_faces_2d: HashSet<octree::FaceCenterKey> = HashSet::new();
     let mut stage2_passes = 0usize;
-    let mut last_pass = extract::extract_and_audit(&tree, &flagged_cells);
+    let mut last_pass = extract::extract_and_audit(
+        &tree,
+        &flagged_cells,
+        &split_faces_2d,
+        &mut feval,
+    );
     stage2_passes += 1;
 
     while (!last_pass.crossings.is_empty()
         || !last_pass.collapsed_tris.is_empty()
-        || !last_pass.bad_topo_tris.is_empty())
+        || !last_pass.bad_topo_tris.is_empty()
+        || !last_pass.folded_tris.is_empty())
         && stage2_passes < MAX_STAGE2_PASSES
     {
         if settings.cancel.is_cancelled() {
@@ -197,6 +207,11 @@ pub fn mesh_certified_mdc_with_stats<F: Function + RenderHints + Clone>(
             }
         }
         for &ti in &last_pass.bad_topo_tris {
+            for &cid in &last_pass.tri_owners[ti] {
+                defect_cells.insert(cid);
+            }
+        }
+        for &ti in &last_pass.folded_tris {
             for &cid in &last_pass.tri_owners[ti] {
                 defect_cells.insert(cid);
             }
@@ -247,48 +262,83 @@ pub fn mesh_certified_mdc_with_stats<F: Function + RenderHints + Clone>(
             }
         }
 
-        // If every implicated cell was ALREADY flagged yet a transition
-        // triangle or neighbor still crossed, expand `flagged_cells` by one
-        // 1-ring of face-adjacent leaf neighbors around the defect cells.
+        // If every implicated cell was ALREADY flagged yet a cell-contained
+        // triangle still folded/inverted across a blunted face chord, first
+        // try demand-driven 2D face-vertex splitting on the implicated split
+        // faces; otherwise expand `flagged_cells` by one 1-ring of face
+        // neighbors around the defect cells.
         if !progressed && !added_flag {
-            const FACE_OFFS: [[i64; 3]; 6] = [
-                [-1, 0, 0],
-                [1, 0, 0],
-                [0, -1, 0],
-                [0, 1, 0],
-                [0, 0, -1],
-                [0, 0, 1],
-            ];
-            let mut expanded = false;
-            for &cid in &defect_cells {
-                if cid >= tree.nodes.len() {
-                    continue;
-                }
-                let depth = tree.nodes[cid].depth;
-                let coord = tree.nodes[cid].coord;
-                let step = 1i64 << (tree.d_grid - depth);
-                let base = [
-                    (coord[0] as i64) * step,
-                    (coord[1] as i64) * step,
-                    (coord[2] as i64) * step,
-                ];
-                for off in FACE_OFFS {
-                    let s = [
-                        base[0] + if off[0] < 0 { -1 } else if off[0] > 0 { step } else { step / 2 },
-                        base[1] + if off[1] < 0 { -1 } else if off[1] > 0 { step } else { step / 2 },
-                        base[2] + if off[2] < 0 { -1 } else if off[2] > 0 { step } else { step / 2 },
-                    ];
-                    if let Some(nb) = tree.find_leaf_at_grid(s) {
-                        if matches!(tree.nodes[nb].kind, octree::NodeKind::Leaf(_))
-                            && flagged_cells.insert(nb)
-                        {
-                            expanded = true;
-                        }
+            let mut added_face_2d = false;
+            for &ti in &last_pass.folded_tris {
+                if let Some(fkey) = last_pass.tri_face_key[ti] {
+                    if split_faces_2d.insert(fkey) {
+                        added_face_2d = true;
                     }
                 }
             }
-            if !expanded {
-                break;
+            if !added_face_2d {
+                const FACE_OFFS: [[i64; 3]; 6] = [
+                    [-1, 0, 0],
+                    [1, 0, 0],
+                    [0, -1, 0],
+                    [0, 1, 0],
+                    [0, 0, -1],
+                    [0, 0, 1],
+                ];
+                let mut expanded = false;
+                for &cid in &defect_cells {
+                    if cid >= tree.nodes.len() {
+                        continue;
+                    }
+                    let depth = tree.nodes[cid].depth;
+                    let coord = tree.nodes[cid].coord;
+                    let step = 1i64 << (tree.d_grid - depth);
+                    let base = [
+                        (coord[0] as i64) * step,
+                        (coord[1] as i64) * step,
+                        (coord[2] as i64) * step,
+                    ];
+                    for off in FACE_OFFS {
+                        let s = [
+                            base[0]
+                                + if off[0] < 0 {
+                                    -1
+                                } else if off[0] > 0 {
+                                    step
+                                } else {
+                                    step / 2
+                                },
+                            base[1]
+                                + if off[1] < 0 {
+                                    -1
+                                } else if off[1] > 0 {
+                                    step
+                                } else {
+                                    step / 2
+                                },
+                            base[2]
+                                + if off[2] < 0 {
+                                    -1
+                                } else if off[2] > 0 {
+                                    step
+                                } else {
+                                    step / 2
+                                },
+                        ];
+                        if let Some(nb) = tree.find_leaf_at_grid(s) {
+                            if matches!(
+                                tree.nodes[nb].kind,
+                                octree::NodeKind::Leaf(_)
+                            ) && flagged_cells.insert(nb)
+                            {
+                                expanded = true;
+                            }
+                        }
+                    }
+                }
+                if !expanded {
+                    break;
+                }
             }
         }
 
@@ -300,7 +350,12 @@ pub fn mesh_certified_mdc_with_stats<F: Function + RenderHints + Clone>(
             )?;
         }
 
-        last_pass = extract::extract_and_audit(&tree, &flagged_cells);
+        last_pass = extract::extract_and_audit(
+            &tree,
+            &flagged_cells,
+            &split_faces_2d,
+            &mut feval,
+        );
         stage2_passes += 1;
     }
 
@@ -316,6 +371,7 @@ pub fn mesh_certified_mdc_with_stats<F: Function + RenderHints + Clone>(
         stage2_passes,
         remaining_crossings: last_pass.crossings.len(),
         remaining_collapsed: last_pass.collapsed_tris.len(),
+        remaining_folded: last_pass.folded_tris.len(),
     };
 
     Some((last_pass.mesh, stats))
@@ -429,6 +485,9 @@ pub fn verify_all_256_cube_configs() -> usize {
                         loop_edges,
                         local_pos: adv_local,
                         world_pos_f32: wf,
+                        qef_rank: 0,
+                        qef_clamped: false,
+                        qef_rms: 0.0,
                     });
                 }
                 let leaf = octree::LeafData {
@@ -437,15 +496,14 @@ pub fn verify_all_256_cube_configs() -> usize {
                     edge_to_sheet,
                     has_saddle_face: !saddle_faces.is_empty(),
                     max_rms_residual: 0.0,
+                    max_surf_err: 0.0,
+                    any_clamped: false,
                     any_extrapolated_far: true,
                 };
-                let solved = extract::solve_cell_visibility_vertices(
-                    &tree,
-                    1,
-                    [0, 0, 0],
-                    &leaf,
-                );
-                let mut loops_f32 = ArrayVec::<ArrayVec<[f32; 3], 12>, 4>::new();
+                let solved = extract::solve_cell_visibility_vertices::<
+                    fidget_core::vm::VmFunction,
+                >(&tree, 1, [0, 0, 0], &leaf, None, None);
+                let mut loops_f32 = ArrayVec::<extract::CellLoopPts, 4>::new();
                 for s in &leaf.sheets {
                     let mut lf = ArrayVec::new();
                     for &e in &s.loop_edges {

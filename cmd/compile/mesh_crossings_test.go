@@ -3,6 +3,7 @@ package main_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"io"
 	"math"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Gradient-Control-Laboratories/omega-core/cmd/compile/internal/cli"
+	"github.com/Gradient-Control-Laboratories/omega-core/eval"
 	"github.com/Gradient-Control-Laboratories/omega-core/internal/meshcheck"
 	"github.com/Gradient-Control-Laboratories/omega-core/internal/test/assert"
 	"github.com/Gradient-Control-Laboratories/omega-core/internal/test/require"
@@ -434,10 +436,112 @@ func meshedWithAlgo(t *testing.T, algo, path string, args ...string) [][3][3]flo
 	return stlTriangles(t, data)
 }
 
+// assertCertifiedMDCQuality enforces every hard Stage 1/2 invariant on a
+// certified-mdc STL: watertight, 2-manifold, 0 collapsed, 0 exact crossings,
+// 0 isolated folds (>95° vs >=2 edge neighbors), 0 SDF-normal-inverted
+// triangles (n_tri · ∇f(centroid) <= 0), accurate volume, and optional tight
+// vertex surface error |f(v)| / |∇f(v)| bounds (p95 and max).
+func assertCertifiedMDCQuality(
+	t *testing.T,
+	e *eval.Evaluator,
+	name string,
+	tris [][3][3]float32,
+	gslCode string,
+	expr string,
+	wantVol, relTol float64,
+	maxP95, maxErr float64,
+) {
+	t.Helper()
+	assertCleanSimplexSTL(t, name, tris, wantVol, relTol)
+
+	folds := meshcheck.IsolatedFolds(tris, meshcheck.DefaultFoldAngleDeg)
+	assert.Empty(t, folds, "%s: isolated folded triangles (>95° vs >=2 edge neighbors)", name)
+
+	if gslCode == "" {
+		return
+	}
+	if expr == "" {
+		retExprs := eval.TopLevelReturnExprs(gslCode)
+		require.True(t, len(retExprs) > 0, "%s: no top-level return expression", name)
+		expr = retExprs[0]
+	}
+
+	// Deduplicate vertices by normalized float32 bits for vertex surface error.
+	seenVert := make(map[[3]uint32]struct{}, len(tris)/2)
+	vPts := make([][3]float64, 0, len(tris)/2)
+	cPts := make([][3]float64, len(tris))
+	for i, tri := range tris {
+		for k := range 3 {
+			vk := normF32Key(tri[k])
+			if _, ok := seenVert[vk]; !ok {
+				seenVert[vk] = struct{}{}
+				vPts = append(vPts, [3]float64{float64(tri[k][0]), float64(tri[k][1]), float64(tri[k][2])})
+			}
+		}
+		cPts[i] = [3]float64{
+			(float64(tri[0][0]) + float64(tri[1][0]) + float64(tri[2][0])) / 3.0,
+			(float64(tri[0][1]) + float64(tri[1][1]) + float64(tri[2][1])) / 3.0,
+			(float64(tri[0][2]) + float64(tri[1][2]) + float64(tri[2][2])) / 3.0,
+		}
+	}
+
+	ctx := context.Background()
+	cGroups, err := e.EvalGsl(ctx, nil, gslCode, "", []string{expr}, cPts)
+	require.NoError(t, err, "%s: EvalGsl centroids", name)
+	invTris := 0
+	for i, s := range cGroups[0].Samples[0] {
+		dx, dy, dz := float64(s.Dx), float64(s.Dy), float64(s.Dz)
+		gn := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if gn <= 1e-6 || math.IsNaN(gn) {
+			continue
+		}
+		tri := tris[i]
+		ab := [3]float64{float64(tri[1][0] - tri[0][0]), float64(tri[1][1] - tri[0][1]), float64(tri[1][2] - tri[0][2])}
+		ac := [3]float64{float64(tri[2][0] - tri[0][0]), float64(tri[2][1] - tri[0][1]), float64(tri[2][2] - tri[0][2])}
+		nx := ab[1]*ac[2] - ab[2]*ac[1]
+		ny := ab[2]*ac[0] - ab[0]*ac[2]
+		nz := ab[0]*ac[1] - ab[1]*ac[0]
+		if nx*dx+ny*dy+nz*dz <= 0 {
+			invTris++
+		}
+	}
+	assert.Equal(t, 0, invTris, "%s: SDF-normal-inverted triangles (n_tri · ∇f <= 0)", name)
+
+	if maxP95 > 0 || maxErr > 0 {
+		vGroups, err := e.EvalGsl(ctx, nil, gslCode, "", []string{expr}, vPts)
+		require.NoError(t, err, "%s: EvalGsl vertices", name)
+		errs := make([]float64, 0, len(vPts))
+		worst := 0.0
+		for _, s := range vGroups[0].Samples[0] {
+			dx, dy, dz, val := float64(s.Dx), float64(s.Dy), float64(s.Dz), float64(s.Value)
+			gn := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if gn > 1e-6 && !math.IsNaN(val) && !math.IsNaN(gn) {
+				de := math.Abs(val) / gn
+				errs = append(errs, de)
+				if de > worst {
+					worst = de
+				}
+			}
+		}
+		require.True(t, len(errs) > 0, "%s: expected valid vertex gradient samples", name)
+		sort.Float64s(errs)
+		p95 := errs[int(float64(len(errs)-1)*0.95)]
+		if maxP95 > 0 {
+			assert.True(t, p95 <= maxP95, "%s: vertex |f|/|∇f| p95=%.5f mm > %.5f mm", name, p95, maxP95)
+		}
+		if maxErr > 0 {
+			assert.True(t, worst <= maxErr, "%s: vertex |f|/|∇f| max=%.5f mm > %.5f mm", name, worst, maxErr)
+		}
+	}
+}
+
 // Issue #16: verify certified-mdc on both minimal proof repros (sliver_rim.gsl
-// at depths 5 & 6 and inner_fillet_pocket.gsl at depth 6), asserting topology,
-// zero exact crossings, sharp-rim fidelity, and smooth step-fillet dihedrals.
+// at depths 5 & 6 and inner_fillet_pocket.gsl at depth 6) plus bolt_seat_sliver
+// (depth 6), asserting topology, zero exact crossings, zero isolated folds,
+// zero SDF-normal inversions, tight surface accuracy, sharp-rim fidelity, and
+// smooth step-fillet dihedrals.
 func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
+	ev := eval.New(nil, nil)
 	type vKey = [3]uint32
 	type eKey struct{ a, b vKey }
 	buildEdgeNormals := func(tris [][3][3]float32) (map[vKey][3]float64, map[eKey][][3]float64) {
@@ -472,11 +576,14 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 
 	// Repro 1: sliver_rim.gsl at depths 5 and 6
 	sliverPath := filepath.Join("..", "..", "examples", "proof", "sliver_rim.gsl")
+	sliverCodeBytes, err := os.ReadFile(sliverPath)
+	require.NoError(t, err)
+	sliverCode := string(sliverCodeBytes)
 	for _, depth := range []string{"5", "6"} {
 		t.Run("sliver_rim_d"+depth, func(t *testing.T) {
 			tris := meshedWithAlgo(t, "certified-mdc", sliverPath,
 				"--subdivision", depth, "--bbox=2,14,-13,28,40,13")
-			assertCleanSimplexSTL(t, "sliver_rim_d"+depth, tris, 0, 1)
+			assertCertifiedMDCQuality(t, ev, "sliver_rim_d"+depth, tris, sliverCode, "", 0, 1, 0.005, 0.02)
 
 			verts, edges := buildEdgeNormals(tris)
 			var rimDevs []float64
@@ -507,9 +614,11 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 	// Repro 2: inner_fillet_pocket.gsl at depth 6
 	t.Run("inner_fillet_pocket_d6", func(t *testing.T) {
 		ifpPath := filepath.Join("..", "..", "examples", "proof", "inner_fillet_pocket.gsl")
+		ifpCodeBytes, err := os.ReadFile(ifpPath)
+		require.NoError(t, err)
 		tris := meshedWithAlgo(t, "certified-mdc", ifpPath,
 			"--subdivision", "6", "--bbox=0,-35,-35,70,35,35")
-		assertCleanSimplexSTL(t, "inner_fillet_pocket_d6", tris, 0, 1)
+		assertCertifiedMDCQuality(t, ev, "inner_fillet_pocket_d6", tris, string(ifpCodeBytes), "", 0, 1, 0.01, 0.03)
 
 		verts, edges := buildEdgeNormals(tris)
 		var rimDevs []float64
@@ -557,11 +666,22 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 		assert.True(t, maxFilletDih <= 35.0 && filletGt45 == 0,
 			"inner_fillet_pocket step-fillet max dihedral %.2f° (edges >45°: %d)", maxFilletDih, filletGt45)
 	})
+
+	// Repro 3: bolt_seat_sliver.gsl at depth 6
+	t.Run("bolt_seat_sliver_d6", func(t *testing.T) {
+		bssPath := filepath.Join("..", "..", "examples", "mechanical", "bolt_seat_sliver.gsl")
+		bssCodeBytes, err := os.ReadFile(bssPath)
+		require.NoError(t, err)
+		tris := meshedWithAlgo(t, "certified-mdc", bssPath, "--subdivision", "6")
+		assertCertifiedMDCQuality(t, ev, "bolt_seat_sliver_d6", tris, string(bssCodeBytes), "", 0, 1, 0.01, 0.05)
+	})
 }
 
 // Issue #16: verify certified-mdc across all 19 benchmark/torture shapes
-// (watertight, 2-manifold, 0 collapsed, 0 exact crossings, accurate volume).
+// (watertight, 2-manifold, 0 collapsed, 0 exact crossings, 0 isolated folds,
+// 0 SDF-normal inversions, accurate volume, and tight conrod d6/d7/d8 accuracy).
 func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
+	ev := eval.New(nil, nil)
 	wedgeVol := func(angleDeg, cutX float64) float64 {
 		halfRad := 0.5 * angleDeg * math.Pi / 180.0
 		lFull := 12.0
@@ -602,47 +722,70 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 
 	for _, c := range singleCases {
 		t.Run(c.name, func(t *testing.T) {
-			tris := meshedWithAlgo(t, "certified-mdc", filepath.Join("testdata", "mesh", c.file),
+			path := filepath.Join("testdata", "mesh", c.file)
+			codeBytes, err := os.ReadFile(path)
+			require.NoError(t, err)
+			tris := meshedWithAlgo(t, "certified-mdc", path,
 				"--subdivision", c.depth, "--bbox="+c.bbox)
-			assertCleanSimplexSTL(t, "certified-mdc/"+c.name, tris, c.wantVol, c.relTol)
+			assertCertifiedMDCQuality(t, ev, "certified-mdc/"+c.name, tris, string(codeBytes), "", c.wantVol, c.relTol, 0, 0)
 		})
 	}
 
-	// 19th shape: examples/mechanical/conrod.gsl (both rod and cap at depth 7)
-	t.Run("conrod_d7", func(t *testing.T) {
-		out := filepath.Join(t.TempDir(), "conrod.zip")
-		var stdout, stderr bytes.Buffer
-		conrodPath := filepath.Join("..", "..", "examples", "mechanical", "conrod.gsl")
-		require.NoError(t, cli.Run([]string{
-			"-t", "stl", "--algo", "certified-mdc", "--subdivision", "7",
-			"--no-meta", "-o", out, conrodPath,
-		}, nil, &stdout, &stderr), stderr.String())
+	// 19th shape: examples/mechanical/conrod.gsl (both rod and cap at depths 6, 7, and 8)
+	conrodPath := filepath.Join("..", "..", "examples", "mechanical", "conrod.gsl")
+	conrodCodeBytes, err := os.ReadFile(conrodPath)
+	require.NoError(t, err)
+	conrodCode := string(conrodCodeBytes)
 
-		zr, err := zip.OpenReader(out)
-		require.NoError(t, err)
-		defer zr.Close()
+	conrodDepths := []struct {
+		depth  string
+		maxP95 float64
+		maxErr float64
+	}{
+		{"6", 0.02, 0.10},
+		{"7", 0.015, 0.03},
+		{"8", 0.008, 0.02},
+	}
+	for _, cd := range conrodDepths {
+		t.Run("conrod_d"+cd.depth, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "conrod.zip")
+			var stdout, stderr bytes.Buffer
+			require.NoError(t, cli.Run([]string{
+				"-t", "stl", "--algo", "certified-mdc", "--subdivision", cd.depth,
+				"--no-meta", "-o", out, conrodPath,
+			}, nil, &stdout, &stderr), stderr.String())
 
-		wantBodies := map[string]struct {
-			vol    float64
-			relTol float64
-		}{
-			"rod.stl": {vol: 41161.8, relTol: 0.02},
-			"cap.stl": {vol: 14914.9, relTol: 0.02},
-		}
-		seen := map[string]bool{}
-		for _, f := range zr.File {
-			spec, ok := wantBodies[f.Name]
-			require.True(t, ok, "unexpected zip entry %q", f.Name)
-			seen[f.Name] = true
-			rc, openErr := f.Open()
-			require.NoError(t, openErr)
-			data, readErr := io.ReadAll(rc)
-			require.NoError(t, rc.Close())
-			require.NoError(t, readErr)
+			zr, err := zip.OpenReader(out)
+			require.NoError(t, err)
+			defer zr.Close()
 
-			tris := stlTriangles(t, data)
-			assertCleanSimplexSTL(t, "certified-mdc/"+f.Name, tris, spec.vol, spec.relTol)
-		}
-		assert.Equal(t, len(wantBodies), len(seen), "expected both rod.stl and cap.stl in conrod.zip")
-	})
+			wantBodies := map[string]struct {
+				expr   string
+				vol    float64
+				relTol float64
+			}{
+				"rod.stl": {expr: "rod", vol: 41161.8, relTol: 0.02},
+				"cap.stl": {expr: "cap", vol: 14914.9, relTol: 0.02},
+			}
+			seen := map[string]bool{}
+			for _, f := range zr.File {
+				spec, ok := wantBodies[f.Name]
+				require.True(t, ok, "unexpected zip entry %q", f.Name)
+				seen[f.Name] = true
+				rc, openErr := f.Open()
+				require.NoError(t, openErr)
+				data, readErr := io.ReadAll(rc)
+				require.NoError(t, rc.Close())
+				require.NoError(t, readErr)
+
+				tris := stlTriangles(t, data)
+				assertCertifiedMDCQuality(
+					t, ev, "certified-mdc/d"+cd.depth+"/"+f.Name,
+					tris, conrodCode, spec.expr,
+					spec.vol, spec.relTol, cd.maxP95, cd.maxErr,
+				)
+			}
+			assert.Equal(t, len(wantBodies), len(seen), "expected both rod.stl and cap.stl in conrod.zip")
+		})
+	}
 }
