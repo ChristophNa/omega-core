@@ -961,15 +961,11 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 		{"bolt_seat", "bolt_seat.gsl", "6", "-41.36328125,-45.778125,-14.0546875,145.36328125,45.778125,14.0546875", 61220.0, 0.02, 0, true},
 		{"cube_tilted", "cube_tilted.gsl", "5", "-20,-20,-20,20,20,20", 8000.0, 0.002, 0, true},
 		{"cube_untilted_205", "cube_untilted_205.gsl", "5", "-16,-16,-16,16,16,16", 20.5 * 20.5 * 20.5, 0.001, 0, true},
-		// TODO(#24): Stage 3 remeshing on tilted acute wedges (60°/30°/10°/5°)
-		// creates triangles bridging across the tilted creases whose centroids
-		// sit ~0.05–0.10 mm inside the solid (raw Stage 1+2 has invTris == 0).
-		// Ratchet these tight ceilings down to 0 when #24 fixes tilted creases.
-		{"wedge60", "wedge60.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(60, -10), 0.005, 6, false},
-		{"wedge30", "wedge30.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(30, -10), 0.005, 60, false},
-		{"wedge10", "wedge10.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, -10), 0.02, 220, false},
+		{"wedge60", "wedge60.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(60, -10), 0.005, 0, false},
+		{"wedge30", "wedge30.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(30, -10), 0.005, 0, false},
+		{"wedge10", "wedge10.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, -10), 0.02, 0, false},
 		{"wedge10cut", "wedge10cut.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, 3.0), 0.01, 0, true},
-		{"wedge05", "wedge05.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(5, -10), 0.035, 330, false},
+		{"wedge05", "wedge05.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(5, -10), 0.035, 0, false},
 		{"plate05", "plate05.gsl", "5", "-16,-16,-16,16,16,16", 128.0, 0.05, 0, true},
 		{"slot05", "slot05.gsl", "5", "-16,-16,-16,16,16,16", 4016.0, 0.01, 0, true},
 		{"needle02", "needle02.gsl", "5", "-16,-16,-16,16,16,16", math.Pi * 0.10 * 0.10 * 16.0, 0.15, 0, true},

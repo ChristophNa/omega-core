@@ -413,45 +413,46 @@ go run ./tool/meshreview -algo certified-mdc -subdivision 7 \
 #### Canonical Engineering Corpus Baseline (`certified-mdc` Stage 1+2+3 default)
 
 Measured via `go run ./tool/meshreview -out tmp/corpus-full` (`0` open, `0` non-manifold,
-`0` flipped, `0` collapsed, `0` isolated folds, `0` exact crossings on all 21 bodies):
+`0` flipped, `0` collapsed, `0` isolated folds, `0` exact crossings, and `0` SDF-normal
+inversions on all 21 bodies):
 
 | Body | Cat | Depth | Tris | Min Ang | p01 Ang | Max AR | p99 AR | Edge CV | p95 Err (mm) | Inv | >10° | >20° | Stage 1+2 | Stage 3 | Total |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| [cube](../../examples/proof/cube.gsl) | primitive | 5 | 3,444 | 41.13° | 43.34° | 2.00 | 1.78 | 0.073 | 5.72e-6 | 0 | 0.00% | 0.00% | 0.08s | 0.65s | 0.91s |
-| [tilted_cube](../../examples/proof/tilted_cube.gsl) | primitive | 5 | 7,692 | 17.03° | 34.50° | 5.85 | 2.20 | 0.102 | 3.81e-6 | 0 | 0.40% | 0.38% | 0.26s | 1.48s | 2.04s |
-| [cylinder](../../examples/proof/cylinder.gsl) | primitive | 5 | 3,494 | 26.45° | 35.74° | 3.03 | 2.08 | 0.099 | 3.81e-6 | 0 | 0.00% | 0.00% | 0.07s | 1.11s | 1.41s |
-| [tilted_cylinder](../../examples/proof/tilted_cylinder.gsl) | primitive | 5 | 7,792 | 1.44° | 30.78° | 54.28 | 2.48 | 0.109 | 3.81e-6 | 0 | 0.60% | 0.44% | 0.69s | 2.72s | 3.73s |
-| [tilted_wedge_60](../../examples/proof/tilted_wedge_60.gsl) | primitive | 5 | 8,244 | 2.66° | 30.80° | 22.84 | 2.46 | 0.120 | 2.86e-6 | 3 | 1.48% | 0.99% | 0.24s | 1.51s | 1.96s |
-| [tilted_wedge_30](../../examples/proof/tilted_wedge_30.gsl) | primitive | 5 | 56,702 | 1.64° | 37.77° | 52.05 | 2.09 | 0.109 | 2.50e-6 | 47 | 0.97% | 0.83% | 0.86s | 16.97s | 18.08s |
-| [tilted_wedge_10](../../examples/proof/tilted_wedge_10.gsl) | primitive | 5 | 187,604 | 1.23° | 37.49° | 47.40 | 2.08 | 0.107 | 1.91e-6 | 190 | 1.44% | 1.33% | 5.34s | 77.92s | 83.55s |
-| [tilted_wedge_05](../../examples/proof/tilted_wedge_05.gsl) | primitive | 5 | 161,032 | 0.01° | 30.33° | 7558.41 | 2.55 | 0.121 | 1.58e-6 | 286 | 3.34% | 2.94% | 16.72s | 62.14s | 79.14s |
-| [sliver_rim](../../examples/proof/sliver_rim.gsl) | repro | 6 | 24,430 | 20.10° | 41.61° | 3.80 | 1.82 | 0.076 | 1.34e-5 | 0 | 0.01% | 0.01% | 0.45s | 10.13s | 10.82s |
-| [inner_fillet_pocket](../../examples/proof/inner_fillet_pocket.gsl) | repro | 6 | 29,850 | 25.58° | 37.54° | 3.41 | 2.09 | 0.130 | 2.00e-5 | 0 | 0.13% | 0.00% | 0.43s | 8.68s | 9.28s |
-| [bolt_seat_sliver](../../examples/mechanical/bolt_seat_sliver.gsl) | repro | 6 | 17,488 | 15.06° | 35.29° | 4.66 | 2.13 | 0.103 | 1.72e-5 | 0 | 0.05% | 0.03% | 0.44s | 7.63s | 8.44s |
-| [conrod](../../examples/mechanical/conrod.gsl) (`rod`) | engineering | 7 | 72,880 | 20.09° | 35.57° | 4.30 | 2.12 | 0.101 | 7.25e-5 | 0 | 0.19% | 0.01% | 1.54s | 21.88s | 23.43s |
-| [conrod](../../examples/mechanical/conrod.gsl) (`cap`) | engineering | 7 | 20,050 | 20.90° | 36.98° | 3.29 | 2.17 | 0.123 | 1.81e-5 | 0 | 0.42% | 0.04% | 0.54s | 5.65s | 6.20s |
-| [aerospace_bracket](../../examples/assemblies/aerospace_bracket.gsl) | engineering | 4 | 4,968 | 1.49° | 11.25° | 38.60 | 5.65 | 0.229 | 3.62e-5 | 11 | 8.13% | 4.43% | 0.24s | 1.47s | 2.22s |
-| [crank](../../examples/shaft/crank.gsl) | engineering | 6 | 18,684 | 10.67° | 35.25° | 6.31 | 2.16 | 0.102 | 3.62e-5 | 2 | 1.38% | 0.03% | 1.72s | 7.21s | 10.79s |
-| [pinion](../../examples/shaft/pinion.gsl) | engineering | 6 | 80,160 | 2.57° | 33.47° | 22.73 | 2.33 | 0.121 | 3.15e-5 | 4 | 6.90% | 0.61% | 4.74s | 23.51s | 30.43s |
-| [turned](../../examples/shaft/turned.gsl) | engineering | 6 | 5,948 | 21.98° | 29.84° | 3.38 | 2.40 | 0.125 | 2.43e-5 | 0 | 0.00% | 0.00% | 0.12s | 1.18s | 2.87s |
-| [blended](../../examples/shaft/blended.gsl) | engineering | 6 | 11,566 | 27.32° | 35.89° | 3.41 | 2.26 | 0.119 | 2.48e-5 | 0 | 2.38% | 0.03% | 0.42s | 3.27s | 5.76s |
-| [gears](../../examples/mechanical/gears.gsl) (`gear1`) | engineering | 6 | 77,352 | 6.90° | 31.99° | 11.84 | 2.42 | 0.118 | 5.06e-5 | 1 | 4.26% | 0.71% | 5.09s | 20.95s | 26.04s |
-| [gears](../../examples/mechanical/gears.gsl) (`gear2`) | engineering | 6 | 108,036 | 0.61° | 32.18° | 93.62 | 2.37 | 0.115 | 6.19e-5 | 4 | 4.17% | 0.71% | 6.28s | 36.85s | 43.13s |
-| [ball_and_post](../../examples/blends/ball_and_post.gsl) | engineering | 6 | 10,906 | 7.77° | 40.77° | 8.15 | 1.95 | 0.100 | 1.05e-5 | 0 | 0.08% | 0.01% | 1.22s | 2.72s | 4.35s |
+| [cube](../../examples/proof/cube.gsl) | primitive | 5 | 3,444 | 41.13° | 43.34° | 2.00 | 1.78 | 0.073 | 5.72e-6 | 0 | 0.00% | 0.00% | 0.14s | 1.06s | 1.49s |
+| [tilted_cube](../../examples/proof/tilted_cube.gsl) | primitive | 5 | 9,102 | 26.48° | 38.92° | 2.95 | 2.01 | 0.091 | 3.81e-6 | 0 | 0.00% | 0.00% | 0.36s | 1.70s | 2.36s |
+| [cylinder](../../examples/proof/cylinder.gsl) | primitive | 5 | 3,460 | 26.30° | 37.13° | 2.85 | 2.04 | 0.095 | 3.81e-6 | 0 | 0.00% | 0.00% | 0.07s | 1.21s | 1.48s |
+| [tilted_cylinder](../../examples/proof/tilted_cylinder.gsl) | primitive | 5 | 10,036 | 26.22° | 39.02° | 3.56 | 1.95 | 0.094 | 3.81e-6 | 0 | 0.02% | 0.00% | 0.40s | 2.87s | 3.48s |
+| [tilted_wedge_60](../../examples/proof/tilted_wedge_60.gsl) | primitive | 5 | 9,770 | 25.18° | 38.02° | 3.27 | 2.06 | 0.098 | 2.86e-6 | 0 | 0.20% | 0.00% | 0.50s | 3.09s | 4.31s |
+| [tilted_wedge_30](../../examples/proof/tilted_wedge_30.gsl) | primitive | 5 | 9,220 | 5.76° | 32.20° | 18.64 | 2.39 | 0.114 | 2.38e-6 | 0 | 0.78% | 0.43% | 0.58s | 2.95s | 3.99s |
+| [tilted_wedge_10](../../examples/proof/tilted_wedge_10.gsl) | primitive | 5 | 13,138 | 0.01° | 13.18° | 7750.32 | 5.47 | 0.287 | 2.21e-6 | 0 | 9.39% | 7.43% | 8.17s | 5.11s | 13.64s |
+| [tilted_wedge_05](../../examples/proof/tilted_wedge_05.gsl) | primitive | 5 | 22,428 | 0.12° | 12.56° | 535.02 | 6.06 | 0.277 | 3.40e-6 | 0 | 11.60% | 9.31% | 18.45s | 7.29s | 25.93s |
+| [sliver_rim](../../examples/proof/sliver_rim.gsl) | repro | 6 | 24,428 | 17.66° | 41.61° | 4.64 | 1.83 | 0.076 | 1.34e-5 | 0 | 0.00% | 0.00% | 1.57s | 9.85s | 11.69s |
+| [inner_fillet_pocket](../../examples/proof/inner_fillet_pocket.gsl) | repro | 6 | 33,534 | 25.73° | 37.93° | 3.55 | 2.05 | 0.095 | 2.06e-5 | 0 | 0.10% | 0.00% | 0.41s | 12.66s | 13.24s |
+| [bolt_seat_sliver](../../examples/mechanical/bolt_seat_sliver.gsl) | repro | 6 | 17,464 | 25.85° | 35.38° | 3.56 | 2.12 | 0.102 | 1.72e-5 | 0 | 0.02% | 0.01% | 1.79s | 8.22s | 10.28s |
+| [conrod](../../examples/mechanical/conrod.gsl) (`rod`) | engineering | 7 | 78,480 | 20.82° | 35.47° | 3.70 | 2.10 | 0.105 | 7.25e-5 | 0 | 0.14% | 0.01% | 2.79s | 28.82s | 31.61s |
+| [conrod](../../examples/mechanical/conrod.gsl) (`cap`) | engineering | 7 | 22,588 | 18.86° | 37.10° | 4.25 | 2.09 | 0.097 | 1.72e-5 | 0 | 0.20% | 0.03% | 0.38s | 8.55s | 8.93s |
+| [aerospace_bracket](../../examples/assemblies/aerospace_bracket.gsl) | engineering | 4 | 5,094 | 0.00° | 11.77° | 465531.63 | 5.45 | 0.216 | 2.86e-5 | 0 | 7.77% | 3.75% | 0.29s | 1.59s | 2.46s |
+| [crank](../../examples/shaft/crank.gsl) | engineering | 6 | 28,274 | 25.46° | 35.72° | 3.34 | 2.26 | 0.139 | 3.24e-5 | 0 | 0.35% | 0.04% | 8.27s | 11.09s | 22.21s |
+| [pinion](../../examples/shaft/pinion.gsl) | engineering | 6 | 80,520 | 3.52° | 34.15° | 16.37 | 2.31 | 0.118 | 3.05e-5 | 0 | 6.44% | 0.23% | 8.37s | 34.37s | 45.93s |
+| [turned](../../examples/shaft/turned.gsl) | engineering | 6 | 5,962 | 23.73° | 30.04° | 4.12 | 2.44 | 0.128 | 2.24e-5 | 0 | 0.00% | 0.00% | 0.10s | 1.20s | 2.79s |
+| [blended](../../examples/shaft/blended.gsl) | engineering | 6 | 13,030 | 25.57° | 34.92° | 3.45 | 2.60 | 0.129 | 2.38e-5 | 0 | 2.08% | 0.00% | 0.57s | 4.49s | 7.58s |
+| [gears](../../examples/mechanical/gears.gsl) (`gear1`) | engineering | 6 | 76,566 | 0.70° | 32.17° | 157.37 | 2.39 | 0.115 | 4.99e-5 | 0 | 3.26% | 0.34% | 7.40s | 28.30s | 35.71s |
+| [gears](../../examples/mechanical/gears.gsl) (`gear2`) | engineering | 6 | 107,138 | 8.83° | 32.43° | 11.41 | 2.33 | 0.113 | 6.07e-5 | 0 | 3.13% | 0.31% | 8.47s | 43.64s | 52.12s |
+| [ball_and_post](../../examples/blends/ball_and_post.gsl) | engineering | 6 | 11,622 | 30.44° | 41.54° | 2.91 | 1.98 | 0.087 | 1.05e-5 | 0 | 0.04% | 0.01% | 1.56s | 3.34s | 5.35s |
 
-Analytical primitive recovery baseline (known tilted-feature defects tracked in `#24`
-are ratcheted in `internal/meshcheck/corpus.go` and enforced by `TestRun_STL_EngineeringCorpus`):
+Analytical primitive recovery baseline (ratcheted in `internal/meshcheck/corpus.go`
+and enforced by `TestRun_STL_EngineeringCorpus`):
 
 | Primitive | Off-Plane >10° | Off-Plane >20° | Max Corner Err (mm) | Rim Med / Max Err (mm) | Apex Max X / Blunting (mm) |
 |---|---:|---:|---:|---:|---:|
-| `cube` | 0 | 0 | 0.0004 | — | — |
-| `tilted_cube` | 31 | 29 | 0.7066 | — | — |
-| `cylinder` | 0 | 0 | — | 0.000001 / 0.000006 | — |
-| `tilted_cylinder` | 47 | 34 | — | 0.000001 / 0.250867 | — |
-| `tilted_wedge_60` | 122 | 79 | 0.3545 | — | 6.0000 / 0.0000 |
-| `tilted_wedge_30` | 545 | 442 | 0.1804 | — | 6.0000 / 0.0000 |
-| `tilted_wedge_10` | 2,672 | 2,369 | 0.4273 | — | 5.9930 / 0.0070 |
-| `tilted_wedge_05` | 5,306 | 4,425 | 0.1731 | — | 5.9939 / 0.0061 |
+| `cube` | 0 | 0 | 0.0000 | — | — |
+| `tilted_cube` | 0 | 0 | 0.0000 | — | — |
+| `cylinder` | 0 | 0 | — | 0.00000 / 0.00001 | — |
+| `tilted_cylinder` | 2 | 0 | — | 0.00000 / 0.03175 | — |
+| `tilted_wedge_60` | 20 | 0 | 0.0000 | — | 6.0000 / 0.0000 |
+| `tilted_wedge_30` | 72 | 38 | 0.0046 | — | 6.0000 / 0.0000 |
+| `tilted_wedge_10` | 1,224 | 929 | 0.0789 | — | 6.0000 / 0.0000 |
+| `tilted_wedge_05` | 2,578 | 2,011 | 0.1731 | — | 6.0000 / 0.0000 |
 
 #### Repeatable `conrod.gsl` Quality & Runtime Benchmark
 
@@ -466,8 +467,8 @@ Reference baseline (AMD Ryzen AI Max Pro 390, default `certified-mdc` Stage 1+2+
 
 | Benchmark | Depth | Total Wall Time | Rod (S1+2 / S3) | Cap (S1+2 / S3) | Total Tris | Worst Min Ang | Worst Max AR |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `BenchmarkConrodCertifiedMDC_D6` | 6 | `11.41s` | `0.57s / 7.29s` | `0.24s / 2.81s` | 36,472 | 24.00° | 4.02 |
-| `BenchmarkConrodCertifiedMDC_D7` | 7 | `30.13s` | `1.98s / 21.73s` | `0.42s / 5.28s` | 92,930 | 20.09° | 4.30 |
+| `BenchmarkConrodCertifiedMDC_D6` | 6 | `13.35s` | `1.17s / 8.04s` | `0.40s / 3.09s` | 36,686 | 24.05° | 3.61 |
+| `BenchmarkConrodCertifiedMDC_D7` | 7 | `37.28s` | `2.84s / 24.96s` | `0.63s / 8.24s` | 101,058 | 18.86° | 4.25 |
 
 ### 5.2 Acceptance Gates for the New Pipeline
 
