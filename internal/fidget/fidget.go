@@ -196,6 +196,7 @@ RenderResult canvas_mesh_stl(CanvasIndex canvas, int depth, float bboxMinX, floa
 RenderResult canvas_mesh_stl_simplex(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_simplex_with_tolerance(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, double simplifyTol, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_certified_mdc(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
+RenderResult canvas_mesh_stl_certified_mdc_with_remesh(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, int remeshIterations, double creaseAngleDeg, double targetEdgeLength, int adaptive, ProgressCallback progress_cb);
 RenderResult canvas_mesh_stl_marching_cubes(CanvasIndex canvas, int depth, float bboxMinX, float bboxMinY, float bboxMinZ, float bboxMaxX, float bboxMaxY, float bboxMaxZ, ProgressCallback progress_cb);
 void         render_result_free(RenderResult result);
 
@@ -554,16 +555,41 @@ func MeshStlSimplexWithTolerance(canvasIndex CanvasIndex, subdivisionLevel int, 
 
 // MeshStlCertifiedMDC generates a binary STL mesh using Adaptive Isotropic
 // Manifold Dual Contouring with the Ju & Udeshi (2006) cell-contained crossing
-// guarantee. `subdivisionLevel` is the base octree depth and `bbox` is the
-// world-space [xmin, ymin, zmin, xmax, ymax, zmax] meshing region (padded to
-// an isotropic 1:1:1 cube around its center).
+// guarantee and default Stage 3 remeshing. `subdivisionLevel` is the base
+// octree depth and `bbox` is the world-space [xmin, ymin, zmin, xmax, ymax, zmax]
+// meshing region (padded to an isotropic 1:1:1 cube around its center).
 func MeshStlCertifiedMDC(canvasIndex CanvasIndex, subdivisionLevel int, bbox [6]float32, progressFn ProgressFunc) ([]byte, error) {
+	return MeshStlCertifiedMDCWithRemesh(canvasIndex, subdivisionLevel, bbox, CertifiedMDCRemeshAuto, 0, 0, CertifiedMDCAdaptiveAuto, progressFn)
+}
+
+// MeshStlCertifiedMDCWithRemesh is like MeshStlCertifiedMDC with explicit
+// Stage 3 remeshing controls:
+//   - remeshIterations: < 0 uses the default (5) with QEM pre-pass enabled;
+//     0 disables Stage 3 completely (raw Stage 1+2 mesh); > 0 runs QEM + N
+//     isotropic passes.
+//   - creaseAngleDeg: <= 0 uses the default (30°); (0, 180] sets the sharp
+//     crease dihedral angle threshold in degrees.
+//   - targetEdgeLength: <= 0 derives target edge length automatically; > 0 sets
+//     an explicit target edge length in world units (mm).
+//   - adaptive: < 0 uses the default curvature-adaptive mode; 0 forces uniform
+//     edge length; > 0 enables curvature-adaptive sizing.
+func MeshStlCertifiedMDCWithRemesh(
+	canvasIndex CanvasIndex,
+	subdivisionLevel int,
+	bbox [6]float32,
+	remeshIterations int,
+	creaseAngleDeg float64,
+	targetEdgeLength float64,
+	adaptive int,
+	progressFn ProgressFunc,
+) ([]byte, error) {
 	setProgressFunc(progressFn)
 	defer setProgressFunc(nil)
 
-	result := C.canvas_mesh_stl_certified_mdc(C.CanvasIndex(canvasIndex), C.int(subdivisionLevel),
+	result := C.canvas_mesh_stl_certified_mdc_with_remesh(C.CanvasIndex(canvasIndex), C.int(subdivisionLevel),
 		C.float(bbox[0]), C.float(bbox[1]), C.float(bbox[2]),
 		C.float(bbox[3]), C.float(bbox[4]), C.float(bbox[5]),
+		C.int(remeshIterations), C.double(creaseAngleDeg), C.double(targetEdgeLength), C.int(adaptive),
 		C.ProgressCallback(C.goProgressCallback))
 	defer C.render_result_free(result)
 

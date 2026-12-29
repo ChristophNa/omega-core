@@ -16,7 +16,7 @@ import (
 // The mesher settings Mesh takes when the caller names none: gsl compile's.
 const (
 	defaultMeshSubdivision = 9
-	defaultMeshAlgorithm   = "simplex"
+	defaultMeshAlgorithm   = "certified-mdc"
 )
 
 // MeshOptions is how Mesh meshes. The zero value is gsl compile's defaults over the box the field fills.
@@ -27,12 +27,25 @@ type MeshOptions struct {
 	// bounded (ReturnBox), else the box the field fills, found by sampling as gsl compile
 	// --bbox auto finds it, with defs applied.
 	Region *[6]float64
-	// Algorithm is "simplex", "certified-mdc", "mdc-repair", "mdc", or "marching-cubes"; "" takes "simplex".
+	// Algorithm is "certified-mdc", "simplex", "mdc-repair", "mdc", or "marching-cubes"; "" takes "certified-mdc".
 	Algorithm string
 	// SimplifyTolerance configures post-meshing QEM decimation for "simplex" in mm:
 	// nil takes the automatic cell-scaled default, 0 disables decimation (raw simplex output),
 	// and positive values set an explicit maximum RMS plane error.
 	SimplifyTolerance *float64
+	// RemeshIterations configures Stage 3 remeshing for "certified-mdc":
+	// nil takes the default (5 passes + QEM pre-pass), 0 disables Stage 3 (raw Stage 1+2),
+	// and positive values run QEM + that many Botsch & Kobbelt isotropic passes.
+	RemeshIterations *int
+	// CreaseAngleDeg sets the sharp crease dihedral angle threshold in degrees for
+	// "certified-mdc" Stage 3 remeshing (nil takes 30°; must be in (0, 180]).
+	CreaseAngleDeg *float64
+	// TargetEdgeLength sets the target edge length in mm for "certified-mdc" Stage 3
+	// remeshing (nil or 0 derives it automatically from the mesh).
+	TargetEdgeLength *float64
+	// RemeshAdaptive overrides curvature-adaptive edge sizing for "certified-mdc" Stage 3
+	// remeshing (nil uses the default adaptive mode).
+	RemeshAdaptive *bool
 	// Time is the animation time, in seconds, the field is meshed at.
 	Time float64
 	// Coatings and Relief mesh each surface moved by its materials' coatings (builds) and by their relief
@@ -93,6 +106,21 @@ func (e *Evaluator) Mesh(ctx context.Context, manifest map[string]string, code, 
 			return nil, fmt.Errorf("mesh simplify tolerance %g: expected finite value >= 0 (0 disables decimation)", tol)
 		}
 	}
+	if opt.RemeshIterations != nil && *opt.RemeshIterations < 0 {
+		return nil, fmt.Errorf("mesh remesh iterations %d: expected >= 0 (0 disables Stage 3)", *opt.RemeshIterations)
+	}
+	if opt.CreaseAngleDeg != nil {
+		deg := *opt.CreaseAngleDeg
+		if math.IsNaN(deg) || math.IsInf(deg, 0) || deg <= 0 || deg > 180 {
+			return nil, fmt.Errorf("mesh crease angle %g: expected finite value in (0, 180] degrees", deg)
+		}
+	}
+	if opt.TargetEdgeLength != nil {
+		l := *opt.TargetEdgeLength
+		if math.IsNaN(l) || math.IsInf(l, 0) || l < 0 {
+			return nil, fmt.Errorf("mesh target edge length %g: expected finite value >= 0 (0 selects auto)", l)
+		}
+	}
 
 	var region [6]float64
 	padCells := 0
@@ -135,6 +163,18 @@ func (e *Evaluator) Mesh(ctx context.Context, manifest map[string]string, code, 
 	}
 	if opt.SimplifyTolerance != nil {
 		meshOpts = append(meshOpts, mesh.WithSimplifyTolerance(*opt.SimplifyTolerance))
+	}
+	if opt.RemeshIterations != nil {
+		meshOpts = append(meshOpts, mesh.WithRemeshIterations(*opt.RemeshIterations))
+	}
+	if opt.CreaseAngleDeg != nil {
+		meshOpts = append(meshOpts, mesh.WithCreaseAngle(*opt.CreaseAngleDeg))
+	}
+	if opt.TargetEdgeLength != nil {
+		meshOpts = append(meshOpts, mesh.WithTargetEdgeLength(*opt.TargetEdgeLength))
+	}
+	if opt.RemeshAdaptive != nil {
+		meshOpts = append(meshOpts, mesh.WithRemeshAdaptive(*opt.RemeshAdaptive))
 	}
 	bodies, err := e.meshBodies(ctx, manifest, code, defs, exprs, meshOpts...)
 	if err != nil {

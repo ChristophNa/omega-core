@@ -28,17 +28,21 @@ type Output struct {
 type Option func(*options)
 
 type options struct {
-	subdivision    int
-	bbox           [6]float32
-	hasBbox        bool
-	padCells       int
-	algo           string
-	simplifyTol    float64
-	hasSimplifyTol bool
-	time           float64
-	meshOracles    []meshasset.MeshSdfOracle
-	vdbOracles     []meshasset.VdbOracle
-	progressFn     progress.Callback
+	subdivision      int
+	bbox             [6]float32
+	hasBbox          bool
+	padCells         int
+	algo             string
+	simplifyTol      float64
+	hasSimplifyTol   bool
+	remeshIterations *int
+	creaseAngleDeg   float64
+	targetEdgeLength float64
+	remeshAdaptive   *bool
+	time             float64
+	meshOracles      []meshasset.MeshSdfOracle
+	vdbOracles       []meshasset.VdbOracle
+	progressFn       progress.Callback
 	// bodies, when set, is the 1-based returns MeshBodies meshes (WithBodies).
 	bodies map[int]bool
 	// coatings and relief move each surface by its materials' coatings (their
@@ -156,7 +160,7 @@ func WithBboxPadCells(cells int) Option {
 	}
 }
 
-// WithAlgorithm selects the polygonization algorithm ("simplex", "certified-mdc", "mdc-repair", "mdc", or "marching-cubes").
+// WithAlgorithm selects the polygonization algorithm ("certified-mdc", "simplex", "mdc-repair", "mdc", or "marching-cubes").
 func WithAlgorithm(algo string) Option {
 	return func(o *options) {
 		o.algo = algo
@@ -171,6 +175,44 @@ func WithSimplifyTolerance(tol float64) Option {
 	return func(o *options) {
 		o.simplifyTol = tol
 		o.hasSimplifyTol = true
+	}
+}
+
+// WithRemeshIterations configures Stage 3 remeshing iterations for "certified-mdc".
+// 0 disables Stage 3 completely to output the raw Stage 1+2 certified MDC mesh;
+// positive values run the planar-quadric QEM pre-pass followed by that many
+// Botsch & Kobbelt isotropic remeshing passes; negative values select the default (5).
+// Ignored by other algorithms.
+func WithRemeshIterations(iterations int) Option {
+	return func(o *options) {
+		v := iterations
+		o.remeshIterations = &v
+	}
+}
+
+// WithCreaseAngle sets the sharp crease dihedral angle threshold in degrees for
+// "certified-mdc" Stage 3 remeshing (default: 30°). Ignored by other algorithms.
+func WithCreaseAngle(deg float64) Option {
+	return func(o *options) {
+		o.creaseAngleDeg = deg
+	}
+}
+
+// WithTargetEdgeLength sets the target edge length L in world units (mm) for
+// "certified-mdc" Stage 3 remeshing (0 derives it automatically from the mesh).
+// Ignored by other algorithms.
+func WithTargetEdgeLength(mm float64) Option {
+	return func(o *options) {
+		o.targetEdgeLength = mm
+	}
+}
+
+// WithRemeshAdaptive enables or disables curvature-adaptive target edge sizing
+// L(x) for "certified-mdc" Stage 3 remeshing. Ignored by other algorithms.
+func WithRemeshAdaptive(adaptive bool) Option {
+	return func(o *options) {
+		v := adaptive
+		o.remeshAdaptive = &v
 	}
 }
 
@@ -366,12 +408,18 @@ func Mesh(prog *program.Program, opts ...Option) ([]byte, error) {
 			}
 			treeIndices = clipped
 		}
-		simplifyTol := fidget.SimplexSimplifyAuto
-		if o.hasSimplifyTol {
-			simplifyTol = o.simplifyTol
+		stlOpts := fidget.STLOptions{
+			RemeshIterations: o.remeshIterations,
+			CreaseAngleDeg:   o.creaseAngleDeg,
+			TargetEdgeLength: o.targetEdgeLength,
+			RemeshAdaptive:   o.remeshAdaptive,
 		}
-		stlBytes, err = fidget.GenerateSTLWithSimplify(treeIndices, o.subdivision, fidget.PadBbox(o.bbox, o.subdivision, o.padCells),
-			o.algo, simplifyTol, internalProgress)
+		if o.hasSimplifyTol {
+			tol := o.simplifyTol
+			stlOpts.SimplifyTol = &tol
+		}
+		stlBytes, err = fidget.GenerateSTLWithOptions(treeIndices, o.subdivision, fidget.PadBbox(o.bbox, o.subdivision, o.padCells),
+			o.algo, stlOpts, internalProgress)
 		return err
 	}
 	if o.coatings || o.relief {
