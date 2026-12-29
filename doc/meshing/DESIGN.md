@@ -382,21 +382,92 @@ implicit surface `f(x) = 0` AND is guarded by exact `orient3d` crossing predicat
 
 ## 5. Verification Harness & Implementation Milestones
 
-### 5.1 Standard Audit Command
+### 5.1 Standard Audit Command & Curated Engineering Corpus
 
 Every meshing PR must be verified with the repo's Go audit tool (`tool/meshreview`),
-which compiles `.gsl` files to welded indexed `.obj` meshes and fails if any body has
-holes, non-manifold edges, flipped edges, collapsed triangles, or exact crossings:
+which compiles `.gsl` files (or the canonical 19-file / 21-body engineering corpus
+defined in `internal/meshcheck/corpus.go`) to welded indexed `.obj` meshes, writes a
+Markdown summary report (`<out>/report.md`), and fails if any body has holes,
+non-manifold edges, flipped edges, collapsed triangles, isolated folds, or exact
+crossings:
 
 ```bash
-./tool/build-fidget.sh --no-prompt && ./tool/build-cli.sh
-go run ./tool/meshreview -algo <algo> -subdivision 6 -bbox 2,14,-13,28,40,13 \
+CARGO_BUILD_JOBS=4 ./tool/build-fidget.sh --no-prompt && ./tool/build-cli.sh
+
+# Full canonical engineering corpus (8 primitives + 3 repros + 8 real CAD parts)
+go run ./tool/meshreview -out tmp/meshreview
+
+# Named corpus subset (primitive, repro, engineering, or comma-separated names)
+go run ./tool/meshreview -corpus primitive,repro -out tmp/meshreview
+go run ./tool/meshreview -corpus conrod -out tmp/meshreview
+
+# Explicit file invocations (still supported verbatim)
+go run ./tool/meshreview -algo certified-mdc -subdivision 6 -bbox 2,14,-13,28,40,13 \
     -out tmp/review examples/proof/sliver_rim.gsl
-go run ./tool/meshreview -algo <algo> -subdivision 6 -bbox 0,-35,-35,70,35,35 \
+go run ./tool/meshreview -algo certified-mdc -subdivision 6 -bbox 0,-35,-35,70,35,35 \
     -out tmp/review examples/proof/inner_fillet_pocket.gsl
-go run ./tool/meshreview -algo <algo> -subdivision 7 \
+go run ./tool/meshreview -algo certified-mdc -subdivision 7 \
     -out tmp/review examples/mechanical/conrod.gsl
 ```
+
+#### Canonical Engineering Corpus Baseline (`certified-mdc` Stage 1+2+3 default)
+
+Measured via `go run ./tool/meshreview -out tmp/corpus-full` (`0` open, `0` non-manifold,
+`0` flipped, `0` collapsed, `0` isolated folds, `0` exact crossings on all 21 bodies):
+
+| Body | Cat | Depth | Tris | Min Ang | p01 Ang | Max AR | p99 AR | Edge CV | p95 Err (mm) | Inv | >10° | >20° | Stage 1+2 | Stage 3 | Total |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [cube](../../examples/proof/cube.gsl) | primitive | 5 | 3,444 | 41.13° | 43.34° | 2.00 | 1.78 | 0.073 | 5.72e-6 | 0 | 0.00% | 0.00% | 0.08s | 0.65s | 0.91s |
+| [tilted_cube](../../examples/proof/tilted_cube.gsl) | primitive | 5 | 7,692 | 17.03° | 34.50° | 5.85 | 2.20 | 0.102 | 3.81e-6 | 0 | 0.40% | 0.38% | 0.26s | 1.48s | 2.04s |
+| [cylinder](../../examples/proof/cylinder.gsl) | primitive | 5 | 3,494 | 26.45° | 35.74° | 3.03 | 2.08 | 0.099 | 3.81e-6 | 0 | 0.00% | 0.00% | 0.07s | 1.11s | 1.41s |
+| [tilted_cylinder](../../examples/proof/tilted_cylinder.gsl) | primitive | 5 | 7,792 | 1.44° | 30.78° | 54.28 | 2.48 | 0.109 | 3.81e-6 | 0 | 0.60% | 0.44% | 0.69s | 2.72s | 3.73s |
+| [tilted_wedge_60](../../examples/proof/tilted_wedge_60.gsl) | primitive | 5 | 8,244 | 2.66° | 30.80° | 22.84 | 2.46 | 0.120 | 2.86e-6 | 3 | 1.48% | 0.99% | 0.24s | 1.51s | 1.96s |
+| [tilted_wedge_30](../../examples/proof/tilted_wedge_30.gsl) | primitive | 5 | 56,702 | 1.64° | 37.77° | 52.05 | 2.09 | 0.109 | 2.50e-6 | 47 | 0.97% | 0.83% | 0.86s | 16.97s | 18.08s |
+| [tilted_wedge_10](../../examples/proof/tilted_wedge_10.gsl) | primitive | 5 | 187,604 | 1.23° | 37.49° | 47.40 | 2.08 | 0.107 | 1.91e-6 | 190 | 1.44% | 1.33% | 5.34s | 77.92s | 83.55s |
+| [tilted_wedge_05](../../examples/proof/tilted_wedge_05.gsl) | primitive | 5 | 161,032 | 0.01° | 30.33° | 7558.41 | 2.55 | 0.121 | 1.58e-6 | 286 | 3.34% | 2.94% | 16.72s | 62.14s | 79.14s |
+| [sliver_rim](../../examples/proof/sliver_rim.gsl) | repro | 6 | 24,430 | 20.10° | 41.61° | 3.80 | 1.82 | 0.076 | 1.34e-5 | 0 | 0.01% | 0.01% | 0.45s | 10.13s | 10.82s |
+| [inner_fillet_pocket](../../examples/proof/inner_fillet_pocket.gsl) | repro | 6 | 29,850 | 25.58° | 37.54° | 3.41 | 2.09 | 0.130 | 2.00e-5 | 0 | 0.13% | 0.00% | 0.43s | 8.68s | 9.28s |
+| [bolt_seat_sliver](../../examples/mechanical/bolt_seat_sliver.gsl) | repro | 6 | 17,488 | 15.06° | 35.29° | 4.66 | 2.13 | 0.103 | 1.72e-5 | 0 | 0.05% | 0.03% | 0.44s | 7.63s | 8.44s |
+| [conrod](../../examples/mechanical/conrod.gsl) (`rod`) | engineering | 7 | 72,880 | 20.09° | 35.57° | 4.30 | 2.12 | 0.101 | 7.25e-5 | 0 | 0.19% | 0.01% | 1.54s | 21.88s | 23.43s |
+| [conrod](../../examples/mechanical/conrod.gsl) (`cap`) | engineering | 7 | 20,050 | 20.90° | 36.98° | 3.29 | 2.17 | 0.123 | 1.81e-5 | 0 | 0.42% | 0.04% | 0.54s | 5.65s | 6.20s |
+| [aerospace_bracket](../../examples/assemblies/aerospace_bracket.gsl) | engineering | 4 | 4,968 | 1.49° | 11.25° | 38.60 | 5.65 | 0.229 | 3.62e-5 | 11 | 8.13% | 4.43% | 0.24s | 1.47s | 2.22s |
+| [crank](../../examples/shaft/crank.gsl) | engineering | 6 | 18,684 | 10.67° | 35.25° | 6.31 | 2.16 | 0.102 | 3.62e-5 | 2 | 1.38% | 0.03% | 1.72s | 7.21s | 10.79s |
+| [pinion](../../examples/shaft/pinion.gsl) | engineering | 6 | 80,160 | 2.57° | 33.47° | 22.73 | 2.33 | 0.121 | 3.15e-5 | 4 | 6.90% | 0.61% | 4.74s | 23.51s | 30.43s |
+| [turned](../../examples/shaft/turned.gsl) | engineering | 6 | 5,948 | 21.98° | 29.84° | 3.38 | 2.40 | 0.125 | 2.43e-5 | 0 | 0.00% | 0.00% | 0.12s | 1.18s | 2.87s |
+| [blended](../../examples/shaft/blended.gsl) | engineering | 6 | 11,566 | 27.32° | 35.89° | 3.41 | 2.26 | 0.119 | 2.48e-5 | 0 | 2.38% | 0.03% | 0.42s | 3.27s | 5.76s |
+| [gears](../../examples/mechanical/gears.gsl) (`gear1`) | engineering | 6 | 77,352 | 6.90° | 31.99° | 11.84 | 2.42 | 0.118 | 5.06e-5 | 1 | 4.26% | 0.71% | 5.09s | 20.95s | 26.04s |
+| [gears](../../examples/mechanical/gears.gsl) (`gear2`) | engineering | 6 | 108,036 | 0.61° | 32.18° | 93.62 | 2.37 | 0.115 | 6.19e-5 | 4 | 4.17% | 0.71% | 6.28s | 36.85s | 43.13s |
+| [ball_and_post](../../examples/blends/ball_and_post.gsl) | engineering | 6 | 10,906 | 7.77° | 40.77° | 8.15 | 1.95 | 0.100 | 1.05e-5 | 0 | 0.08% | 0.01% | 1.22s | 2.72s | 4.35s |
+
+Analytical primitive recovery baseline (known tilted-feature defects tracked in `#24`
+are ratcheted in `internal/meshcheck/corpus.go` and enforced by `TestRun_STL_EngineeringCorpus`):
+
+| Primitive | Off-Plane >10° | Off-Plane >20° | Max Corner Err (mm) | Rim Med / Max Err (mm) | Apex Max X / Blunting (mm) |
+|---|---:|---:|---:|---:|---:|
+| `cube` | 0 | 0 | 0.0004 | — | — |
+| `tilted_cube` | 31 | 29 | 0.7066 | — | — |
+| `cylinder` | 0 | 0 | — | 0.000001 / 0.000006 | — |
+| `tilted_cylinder` | 47 | 34 | — | 0.000001 / 0.250867 | — |
+| `tilted_wedge_60` | 122 | 79 | 0.3545 | — | 6.0000 / 0.0000 |
+| `tilted_wedge_30` | 545 | 442 | 0.1804 | — | 6.0000 / 0.0000 |
+| `tilted_wedge_10` | 2,672 | 2,369 | 0.4273 | — | 5.9930 / 0.0070 |
+| `tilted_wedge_05` | 5,306 | 4,425 | 0.1731 | — | 5.9939 / 0.0061 |
+
+#### Repeatable `conrod.gsl` Quality & Runtime Benchmark
+
+Run the repeatable `conrod` benchmark before and after meshing changes to verify there
+is no runtime or quality regression:
+
+```bash
+go test -bench=BenchmarkConrod -benchtime=1x -run='^$' -v ./cmd/compile
+```
+
+Reference baseline (AMD Ryzen AI Max Pro 390, default `certified-mdc` Stage 1+2+3):
+
+| Benchmark | Depth | Total Wall Time | Rod (S1+2 / S3) | Cap (S1+2 / S3) | Total Tris | Worst Min Ang | Worst Max AR |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkConrodCertifiedMDC_D6` | 6 | `11.41s` | `0.57s / 7.29s` | `0.24s / 2.81s` | 36,472 | 24.00° | 4.02 |
+| `BenchmarkConrodCertifiedMDC_D7` | 7 | `30.13s` | `1.98s / 21.73s` | `0.42s / 5.28s` | 92,930 | 20.09° | 4.30 |
 
 ### 5.2 Acceptance Gates for the New Pipeline
 

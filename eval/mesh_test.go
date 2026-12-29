@@ -269,6 +269,9 @@ func TestMeshBall_DefaultCertifiedMDCAndRemeshOptions(t *testing.T) {
 	assert.Equal(t, 0, rawRes.Bodies[0].OpenEdges)
 	assert.Equal(t, 0, rawRes.Bodies[0].NonManifoldEdges)
 	assert.True(t, math.Abs(rawRes.Bodies[0].VolumeMm3-exact) <= 0.02*exact, "raw mesh volume %g, want %g within 2%%", rawRes.Bodies[0].VolumeMm3, exact)
+	assert.True(t, rawRes.Bodies[0].Triangles != body.Triangles,
+		"expected remeshIterations=0 to produce a distinct mesh from default Stage 3: raw=%d default=%d",
+		rawRes.Bodies[0].Triangles, body.Triangles)
 
 	iters := 3
 	crease := 35.0
@@ -286,6 +289,12 @@ func TestMeshBall_DefaultCertifiedMDCAndRemeshOptions(t *testing.T) {
 	require.Len(t, tunedRes.Bodies, 1)
 	assert.Equal(t, 0, tunedRes.Bodies[0].OpenEdges)
 	assert.Equal(t, 0, tunedRes.Bodies[0].NonManifoldEdges)
+	assert.True(t, tunedRes.Bodies[0].Triangles != body.Triangles,
+		"expected explicit targetEdgeLength=1.2 to produce a distinct mesh from default Stage 3: tuned=%d default=%d",
+		tunedRes.Bodies[0].Triangles, body.Triangles)
+	assert.True(t, tunedRes.Bodies[0].Triangles != rawRes.Bodies[0].Triangles,
+		"expected tuned Stage 3 mesh to differ from raw Stage 1+2: tuned=%d raw=%d",
+		tunedRes.Bodies[0].Triangles, rawRes.Bodies[0].Triangles)
 
 	negIters := -1
 	var errBuf bytes.Buffer

@@ -806,9 +806,9 @@ pub extern "C" fn canvas_mesh_stl_certified_mdc(
 /// - `target_edge_length`: target edge length `L` in world units (mm).
 ///   `<= 0.0` derives `L` automatically from the Stage 1+2 mesh; `NaN` or
 ///   `Inf` return error `-20`.
-/// - `adaptive`: `<= 0` selects the default uniform target edge length `L`
-///   (matching `RemeshSettings::default()`); `> 0` enables curvature-adaptive
-///   sizing `L(x) ∈ [L_min, L_max]`.
+/// - `adaptive`: `< 0` delegates to `RemeshSettings::default().adaptive`
+///   (`false`, uniform edge length); `0` forces uniform target edge length `L`;
+///   `> 0` enables curvature-adaptive sizing `L(x) ∈ [L_min, L_max]`.
 #[no_mangle]
 pub extern "C" fn canvas_mesh_stl_certified_mdc_with_remesh(
     canvas_index: u64,
@@ -920,7 +920,11 @@ fn canvas_mesh_stl_certified_mdc_inner(
         } else {
             0.0
         },
-        adaptive: adaptive > 0,
+        adaptive: if adaptive < 0 {
+            RemeshSettings::default().adaptive
+        } else {
+            adaptive > 0
+        },
         crease_angle_deg: if crease_angle_deg > 0.0 {
             crease_angle_deg
         } else {

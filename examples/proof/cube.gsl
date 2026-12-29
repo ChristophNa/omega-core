@@ -1,0 +1,8 @@
+// Analytical sharp-feature primitive: axis-aligned 20 mm cube.
+//
+// Isolates axis-aligned 90-degree edges and 3-plane corners
+// (volume = 8000 mm^3, faces at |x|, |y|, |z| = 10 mm).
+// Recommended cubic bbox: -20,-20,-20,20,20,20 (depth 5 = 1.25 mm cell).
+@scene(40, 5)
+
+return max(abs(p.x), abs(p.y), abs(p.z)) - 10.0;

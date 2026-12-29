@@ -185,6 +185,9 @@ func TestMesh_WritesAGLBAndReportsItsBodies_CertifiedMDC(t *testing.T) {
 	assert.Equal(t, 0.0, rawBody["openEdges"])
 	assert.Equal(t, 0.0, rawBody["nonManifoldEdges"])
 	near(t, exact, rawBody["volumeMm3"], 0.02*exact)
+	assert.True(t, number(t, rawBody["triangles"]) != number(t, body["triangles"]),
+		"expected remeshIterations=0 to produce a distinct mesh from default Stage 3: raw=%v default=%v",
+		rawBody["triangles"], body["triangles"])
 
 	// Explicit Stage 3 remesh knobs (creaseAngleDeg, targetEdgeLength, remeshAdaptive).
 	outTuned := filepath.Join(t.TempDir(), "parts", "ball_tuned.glb")
@@ -197,6 +200,12 @@ func TestMesh_WritesAGLBAndReportsItsBodies_CertifiedMDC(t *testing.T) {
 	assert.Equal(t, 0.0, tunedBody["openEdges"])
 	assert.Equal(t, 0.0, tunedBody["nonManifoldEdges"])
 	near(t, exact, tunedBody["volumeMm3"], 0.02*exact)
+	assert.True(t, number(t, tunedBody["triangles"]) != number(t, body["triangles"]),
+		"expected explicit targetEdgeLength=0.8 to produce a distinct mesh from default Stage 3: tuned=%v default=%v",
+		tunedBody["triangles"], body["triangles"])
+	assert.True(t, number(t, tunedBody["triangles"]) != number(t, rawBody["triangles"]),
+		"expected tuned Stage 3 mesh to differ from raw Stage 1+2: tuned=%v raw=%v",
+		tunedBody["triangles"], rawBody["triangles"])
 
 	// Malformed Stage 3 remesh options are rejected with exit code 2.
 	for _, badReq := range []map[string]any{

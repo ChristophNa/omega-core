@@ -44,7 +44,7 @@ type MeshOptions struct {
 	// remeshing (nil or 0 derives it automatically from the mesh).
 	TargetEdgeLength *float64
 	// RemeshAdaptive overrides curvature-adaptive edge sizing for "certified-mdc" Stage 3
-	// remeshing (nil uses the default adaptive mode).
+	// remeshing (nil defaults to false, i.e. uniform edge length).
 	RemeshAdaptive *bool
 	// Time is the animation time, in seconds, the field is meshed at.
 	Time float64

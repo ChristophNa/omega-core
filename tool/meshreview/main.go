@@ -1,17 +1,25 @@
-// Command meshreview compiles one or more GSL files to welded Wavefront OBJ
-// meshes and audits each body for watertightness, manifoldness, exact
-// triangle-triangle self-intersections (internal/meshcheck), and FE triangle
-// quality (shortest edge, minimum angle, worst aspect ratio, signed volume).
+// Command meshreview compiles GSL files (or the canonical engineering meshing
+// corpus) to welded Wavefront OBJ meshes and audits each body for:
+//   - Hard topology invariants (watertightness, 2-manifoldness, 0 flipped,
+//     0 collapsed, 0 isolated folds, 0 exact crossings, positive volume)
+//   - FEA element quality (min_angle, p01_angle, max_AR, p99_AR, edge_len_cv)
+//   - Geometric surface fidelity against f(x), ∇f(x) (vertex |f|/|∇f| p95/max,
+//     SDF-normal inversions, and >10°/>20° face-normal tilt counts/percentages)
+//   - Analytical plane/edge/corner/rim recovery on primitive fixtures
+//   - Per-body wall-clock timings (total and Stage 1+2 vs Stage 3 breakdown)
 //
 // Usage:
 //
-//	go run ./tool/meshreview [flags] <file1.gsl> [file2.gsl ...]
+//	go run ./tool/meshreview [flags]                    # runs full engineering corpus
+//	go run ./tool/meshreview -corpus primitive,repro    # runs named corpus subset
+//	go run ./tool/meshreview [flags] <file1.gsl> [...]  # runs explicit GSL files
 package main
 
 import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -20,11 +28,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Gradient-Control-Laboratories/omega-core/eval"
 	"github.com/Gradient-Control-Laboratories/omega-core/internal/meshcheck"
 )
 
@@ -34,41 +43,74 @@ type bodyMesh struct {
 	tris [][3][3]float32
 }
 
-type qualityReport struct {
-	tris             int
-	verts            int
-	openEdges        int
-	nonManifoldEdges int
-	flippedEdges     int
-	collapsedTris    int
-	isolatedFolds    int
-	crossings        int
-	minEdge          float64
-	minAngleDeg      float64
-	maxAspect        float64
-	signedVolume     float64
+type stageTiming struct {
+	stage12 time.Duration
+	stage3  time.Duration
+	stl     time.Duration
+	hasS12  bool
+	hasS3   bool
 }
 
+type runTarget struct {
+	name        string
+	path        string
+	subdivision int
+	bbox        string
+	entry       *meshcheck.CorpusEntry
+}
+
+type bodySummary struct {
+	bodyName string
+	category string
+	depth    int
+	rep      meshcheck.Report
+	field    meshcheck.FieldFidelity
+	hasField bool
+	prim     meshcheck.PrimitiveFidelity
+	timing   stageTiming
+	wallTime time.Duration
+	objPath  string
+	ok       bool
+}
+
+var phaseLogRe = regexp.MustCompile(`certified-mdc phase (\d+) done in ([^\s]+)`)
+
 func main() {
-	outDir := flag.String("out", "tmp/meshreview", "Output directory for .obj meshes")
-	subdivision := flag.Int("subdivision", 6, "Octree subdivision depth")
+	outDir := flag.String("out", "tmp/meshreview", "Output directory for welded .obj meshes and summary report")
+	reportPath := flag.String("report", "", "Markdown report path (default: <out>/report.md; 'none' disables)")
+	corpusFlag := flag.String("corpus", "", "Canonical corpus subset ('all', 'primitive', 'repro', 'engineering', or comma-separated names; default 'all' when no files are given)")
+	subdivision := flag.Int("subdivision", 6, "Octree subdivision depth (overrides corpus per-entry depth when explicitly passed)")
 	algo := flag.String("algo", "certified-mdc", "Meshing algorithm (certified-mdc, simplex, mdc-repair, mdc, marching-cubes)")
 	simplifyTol := flag.Float64("simplify-tol", -1, "Simplex simplification tolerance in mm (<0 = auto, 0 = raw undecimated)")
 	remeshIterations := flag.Int("remesh-iterations", -1, "certified-mdc Stage 3 remesh iterations (<0 = CLI default, 0 = raw Stage 1+2)")
 	creaseAngle := flag.Float64("crease-angle", 0, "certified-mdc Stage 3 sharp crease angle threshold in degrees (<=0 = CLI default)")
 	targetEdgeLength := flag.Float64("target-edge-length", 0, "certified-mdc Stage 3 target edge length in mm (<=0 = auto)")
 	remeshAdaptive := flag.String("remesh-adaptive", "", "certified-mdc Stage 3 adaptive sizing ('true', 'false', or '' for CLI default)")
-	bbox := flag.String("bbox", "", "Optional bounding box (e.g. auto or x0,y0,z0,x1,y1,z1)")
+	bbox := flag.String("bbox", "", "Optional bounding box override (e.g. auto or x0,y0,z0,x1,y1,z1)")
 	gslBin := flag.String("gsl", "./bin/gsl", "Path to the compiled gsl binary")
 	keepSTL := flag.Bool("keep-stl", false, "Also copy the generated .stl files alongside .obj")
+	noField := flag.Bool("no-field", false, "Skip compiled GSL field evaluation (|f|/|∇f| and normal alignment)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: go run ./tool/meshreview [flags] <file1.gsl> [file2.gsl ...]\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage: go run ./tool/meshreview [flags] [file1.gsl file2.gsl ...]\n\n"+
+			"When no .gsl files are passed, runs the canonical engineering meshing corpus.\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 
-	if flag.NArg() == 0 {
-		flag.Usage()
+	explicitSubdiv := false
+	explicitBBox := false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "subdivision":
+			explicitSubdiv = true
+		case "bbox":
+			explicitBBox = true
+		}
+	})
+
+	targets, err := resolveTargets(*corpusFlag, flag.Args(), *subdivision, explicitSubdiv, *bbox, explicitBBox)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(2)
 	}
 
@@ -88,21 +130,24 @@ func main() {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	fmt.Printf("%-28s %8s %7s | %4s %3s %4s %3s %4s %5s | %8s %6s %7s | %10s | %6s | %s\n",
-		"BODY", "TRIS", "VERTS", "HOLE", "NM", "FLIP", "COL", "FOLD", "CROSS",
-		"MIN_E", "MIN_A", "MAX_AR", "VOL(mm3)", "TIME", "OBJ")
-	fmt.Println(strings.Repeat("-", 153))
+	var evaluator *eval.Evaluator
+	if !*noField {
+		evaluator = eval.New(nil, nil)
+	}
 
+	printHeader()
+
+	var summaries []bodySummary
 	failed := 0
-	for idx, gslPath := range flag.Args() {
-		stem := strings.TrimSuffix(filepath.Base(gslPath), filepath.Ext(gslPath))
+	for idx, tgt := range targets {
+		stem := tgt.name
 		tmpOut := filepath.Join(tmpDir, fmt.Sprintf("%03d_%s.out", idx, stem))
 
 		args := []string{
 			"compile",
 			"-t", "stl",
 			"--algo", *algo,
-			"--subdivision", strconv.Itoa(*subdivision),
+			"--subdivision", strconv.Itoa(tgt.subdivision),
 			"--no-meta",
 			"-o", tmpOut,
 		}
@@ -123,37 +168,62 @@ func main() {
 				args = append(args, "--remesh-adaptive="+*remeshAdaptive)
 			}
 		}
-		if *bbox != "" {
-			args = append(args, "--bbox="+*bbox)
+		if tgt.bbox != "" {
+			args = append(args, "--bbox="+tgt.bbox)
 		}
-		args = append(args, gslPath)
+		args = append(args, tgt.path)
 
 		t0 := time.Now()
 		cmd := exec.Command(*gslBin, args...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL %s: gsl compile failed: %v\n%s\n", gslPath, err, stderr.String())
+			fmt.Fprintf(os.Stderr, "FAIL %s: gsl compile failed: %v\n%s\n", tgt.path, err, stderr.String())
 			failed++
 			continue
 		}
 		elapsed := time.Since(t0)
+		stageTimings := parseCertifiedMDCTimings(stderr.String())
 
 		bodies, err := loadCompiledBodies(tmpOut, stem)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL %s: reading compiled STL: %v\n", gslPath, err)
+			fmt.Fprintf(os.Stderr, "FAIL %s: reading compiled STL: %v\n", tgt.path, err)
 			failed++
 			continue
 		}
 
-		for _, b := range bodies {
-			outName := b.name
+		var gslCode string
+		var retExprs []string
+		if evaluator != nil {
+			codeBytes, readErr := os.ReadFile(tgt.path)
+			if readErr != nil {
+				fmt.Fprintf(os.Stderr, "FAIL %s: reading GSL source: %v\n", tgt.path, readErr)
+				failed++
+				continue
+			}
+			gslCode = string(codeBytes)
+			retExprs = eval.TopLevelReturnExprs(gslCode)
+		}
+
+		for bIdx, b := range bodies {
+			bodyLabel := b.name
+			var bSpec meshcheck.BodyExpectation
+			hasSpec := false
+			if tgt.entry != nil {
+				bSpec, hasSpec = tgt.entry.BodySpecByIndex(b.name, bIdx)
+				if hasSpec && bSpec.Name != "" {
+					bodyLabel = bSpec.Name
+				}
+			}
+			if strings.ContainsAny(bodyLabel, " ()[],") {
+				bodyLabel = fmt.Sprintf("body%d", bIdx+1)
+			}
+			outName := bodyLabel
 			if len(bodies) > 1 {
-				outName = stem + "_" + b.name
+				outName = stem + "_" + bodyLabel
 			}
 			objPath := filepath.Join(*outDir, outName+".obj")
-			nVerts, err := writeWeldedOBJ(objPath, outName, b.tris)
-			if err != nil {
+			if _, err := writeWeldedOBJ(objPath, outName, b.tris); err != nil {
 				fmt.Fprintf(os.Stderr, "FAIL %s: writing %s: %v\n", outName, objPath, err)
 				failed++
 				continue
@@ -167,19 +237,75 @@ func main() {
 				}
 			}
 
-			rep := analyzeMesh(b.tris, nVerts)
-			ok := rep.openEdges == 0 && rep.nonManifoldEdges == 0 &&
-				rep.flippedEdges == 0 && rep.collapsedTris == 0 &&
-				rep.isolatedFolds == 0 &&
-				rep.crossings == 0 && rep.signedVolume > 0
+			rep := meshcheck.Audit(b.tris)
+			var ff meshcheck.FieldFidelity
+			hasField := false
+			if evaluator != nil && bIdx < len(retExprs) {
+				expr := retExprs[bIdx]
+				if hasSpec && bSpec.Expr != "" {
+					expr = bSpec.Expr
+				}
+				var evalErr error
+				ff, evalErr = auditBodyField(evaluator, gslCode, expr, b.tris)
+				if evalErr != nil {
+					fmt.Fprintf(os.Stderr, "WARN %s: field fidelity audit skipped: %v\n", outName, evalErr)
+				} else {
+					hasField = true
+				}
+			}
+
+			var pf meshcheck.PrimitiveFidelity
+			if tgt.entry != nil && tgt.entry.Primitive.Kind != meshcheck.PrimitiveNone {
+				pf = meshcheck.AuditPrimitive(b.tris, tgt.entry.Primitive)
+			}
+
+			var st stageTiming
+			if bIdx < len(stageTimings) {
+				st = stageTimings[bIdx]
+			}
+			bodyWall := elapsed
+			if len(bodies) > 1 && st.hasS12 {
+				bodyWall = st.stage12 + st.stage3 + st.stl
+			}
+
+			cat := "custom"
+			if tgt.entry != nil {
+				cat = string(tgt.entry.Category)
+			}
+			ok := rep.TopologyOK()
 			if !ok {
 				failed++
 			}
-			fmt.Printf("%-28s %8d %7d | %4d %3d %4d %3d %4d %5d | %8.2e %5.2f° %7.1f | %10.2f | %5.2fs | %s\n",
-				truncate(outName, 28), rep.tris, rep.verts,
-				rep.openEdges, rep.nonManifoldEdges, rep.flippedEdges, rep.collapsedTris, rep.isolatedFolds, rep.crossings,
-				rep.minEdge, rep.minAngleDeg, rep.maxAspect, rep.signedVolume,
-				elapsed.Seconds(), objPath)
+			sum := bodySummary{
+				bodyName: outName,
+				category: cat,
+				depth:    tgt.subdivision,
+				rep:      rep,
+				field:    ff,
+				hasField: hasField,
+				prim:     pf,
+				timing:   st,
+				wallTime: bodyWall,
+				objPath:  objPath,
+				ok:       ok,
+			}
+			summaries = append(summaries, sum)
+			printRow(sum)
+		}
+	}
+
+	printPrimitiveTable(summaries)
+
+	mdPath := *reportPath
+	if mdPath == "" {
+		mdPath = filepath.Join(*outDir, "report.md")
+	}
+	if !strings.EqualFold(mdPath, "none") && len(summaries) > 0 {
+		if err := writeMarkdownReport(mdPath, *algo, summaries); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL writing report %s: %v\n", mdPath, err)
+			failed++
+		} else {
+			fmt.Printf("\nReport written to %s\n", mdPath)
 		}
 	}
 
@@ -187,7 +313,279 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\nFAILED: %d body/file check(s) had defects.\n", failed)
 		os.Exit(1)
 	}
-	fmt.Printf("\nOK: all exported meshes are watertight, manifold, non-collapsed, and crossing-free.\n")
+	fmt.Printf("\nOK: all %d exported mesh(es) are watertight, manifold, non-collapsed, and crossing-free.\n", len(summaries))
+}
+
+func resolveTargets(
+	corpusFlag string,
+	posArgs []string,
+	subdivision int,
+	explicitSubdiv bool,
+	bbox string,
+	explicitBBox bool,
+) ([]runTarget, error) {
+	corpusByPath := make(map[string]meshcheck.CorpusEntry)
+	for _, e := range meshcheck.EngineeringCorpus() {
+		corpusByPath[filepath.Clean(filepath.FromSlash(e.Path))] = e
+	}
+
+	var targets []runTarget
+	if corpusFlag != "" || len(posArgs) == 0 {
+		filter := corpusFlag
+		if filter == "" {
+			filter = "all"
+		}
+		entries, unknown := meshcheck.SelectCorpus(filter)
+		if len(unknown) > 0 {
+			return nil, fmt.Errorf("unknown corpus filter(s): %s (valid categories: all, primitive, repro, engineering)", strings.Join(unknown, ", "))
+		}
+		for i := range entries {
+			e := entries[i]
+			d := e.Subdivision
+			if explicitSubdiv {
+				d = subdivision
+			}
+			b := e.BBox
+			if explicitBBox {
+				b = bbox
+			}
+			entryCopy := e
+			targets = append(targets, runTarget{
+				name:        e.Name,
+				path:        filepath.FromSlash(e.Path),
+				subdivision: d,
+				bbox:        b,
+				entry:       &entryCopy,
+			})
+		}
+	}
+	for _, gslPath := range posArgs {
+		stem := strings.TrimSuffix(filepath.Base(gslPath), filepath.Ext(gslPath))
+		var entryPtr *meshcheck.CorpusEntry
+		if e, ok := corpusByPath[filepath.Clean(gslPath)]; ok {
+			entryCopy := e
+			entryPtr = &entryCopy
+		}
+		targets = append(targets, runTarget{
+			name:        stem,
+			path:        gslPath,
+			subdivision: subdivision,
+			bbox:        bbox,
+			entry:       entryPtr,
+		})
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no targets selected")
+	}
+	return targets, nil
+}
+
+func auditBodyField(e *eval.Evaluator, gslCode, expr string, tris [][3][3]float32) (meshcheck.FieldFidelity, error) {
+	ctx := context.Background()
+	return meshcheck.AuditField(tris, func(pts [][3]float64) ([]meshcheck.FieldSample, error) {
+		groups, err := e.EvalGsl(ctx, nil, gslCode, "", []string{expr}, pts)
+		if err != nil {
+			return nil, err
+		}
+		if len(groups) == 0 || len(groups[0].Samples) == 0 {
+			return nil, fmt.Errorf("empty EvalGsl result for %q", expr)
+		}
+		raw := groups[0].Samples[0]
+		out := make([]meshcheck.FieldSample, len(raw))
+		for i, s := range raw {
+			out[i] = meshcheck.FieldSample{
+				Value: float64(s.Value),
+				Dx:    float64(s.Dx),
+				Dy:    float64(s.Dy),
+				Dz:    float64(s.Dz),
+			}
+		}
+		return out, nil
+	})
+}
+
+func parseCertifiedMDCTimings(stderr string) []stageTiming {
+	matches := phaseLogRe.FindAllStringSubmatch(stderr, -1)
+	var out []stageTiming
+	var cur stageTiming
+	started := false
+	for _, m := range matches {
+		phase, err1 := strconv.Atoi(m[1])
+		dur, err2 := time.ParseDuration(m[2])
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		if phase == 1 {
+			if started {
+				out = append(out, cur)
+				cur = stageTiming{}
+			}
+			cur.stage12 = dur
+			cur.hasS12 = true
+			started = true
+		} else if phase == 2 {
+			cur.stage3 = dur
+			cur.hasS3 = true
+		} else if phase == 3 {
+			cur.stl = dur
+		}
+	}
+	if started {
+		out = append(out, cur)
+	}
+	return out
+}
+
+func printHeader() {
+	fmt.Printf("%-22s %2s %7s | %4s %2s %4s %3s %4s %5s | %6s %6s %6s %6s %5s | %8s %8s %3s %6s %6s | %10s | %6s %6s %6s | %s\n",
+		"BODY", "D", "TRIS",
+		"HOLE", "NM", "FLIP", "COL", "FOLD", "CROSS",
+		"MIN_A", "P01_A", "MAX_AR", "P99_AR", "E_CV",
+		"P95_ERR", "MAX_ERR", "INV", "T10%", "T20%",
+		"VOL(mm3)", "S12", "S3", "TOTAL", "OBJ")
+	fmt.Println(strings.Repeat("-", 188))
+}
+
+func formatDurSec(d time.Duration, ok bool) string {
+	if !ok {
+		return "   —  "
+	}
+	return fmt.Sprintf("%5.2fs", d.Seconds())
+}
+
+func printRow(s bodySummary) {
+	p95Str, maxStr, invStr, t10Str, t20Str := "    —   ", "    —   ", "  —", "   —  ", "   —  "
+	if s.hasField {
+		p95Str = fmt.Sprintf("%8.2e", s.field.SurfErrP95)
+		maxStr = fmt.Sprintf("%8.2e", s.field.SurfErrMax)
+		invStr = fmt.Sprintf("%3d", s.field.InvertedTris)
+		t10Str = fmt.Sprintf("%5.2f%%", s.field.Tilted10Pct)
+		t20Str = fmt.Sprintf("%5.2f%%", s.field.Tilted20Pct)
+	}
+	fmt.Printf("%-22s %2d %7d | %4d %2d %4d %3d %4d %5d | %5.2f° %5.2f° %6.2f %6.2f %5.3f | %s %s %s %s %s | %10.2f | %s %s %5.2fs | %s\n",
+		truncate(s.bodyName, 22), s.depth, s.rep.Tris,
+		s.rep.OpenEdges, s.rep.NonManifoldEdges, s.rep.FlippedEdges, s.rep.CollapsedTris, s.rep.IsolatedFolds, s.rep.Crossings,
+		s.rep.MinAngleDeg, s.rep.P01AngleDeg, s.rep.MaxAspect, s.rep.P99Aspect, s.rep.EdgeLenCV,
+		p95Str, maxStr, invStr, t10Str, t20Str,
+		s.rep.SignedVolume,
+		formatDurSec(s.timing.stage12, s.timing.hasS12),
+		formatDurSec(s.timing.stage3, s.timing.hasS3),
+		s.wallTime.Seconds(),
+		s.objPath,
+	)
+}
+
+func printPrimitiveTable(summaries []bodySummary) {
+	var prims []bodySummary
+	for _, s := range summaries {
+		if s.prim.Valid {
+			prims = append(prims, s)
+		}
+	}
+	if len(prims) == 0 {
+		return
+	}
+	fmt.Printf("\nAnalytical Primitive Geometric Recovery:\n")
+	fmt.Printf("%-22s | %6s %6s | %10s | %10s %10s | %10s %10s\n",
+		"PRIMITIVE", "OFF10", "OFF20", "CORNER_MAX", "RIM_MED", "RIM_MAX", "APEX_MAX_X", "APEX_BLUNT")
+	fmt.Println(strings.Repeat("-", 98))
+	for _, s := range prims {
+		p := s.prim
+		cornerStr, rimMedStr, rimMaxStr, apexXStr, bluntStr := "     —    ", "     —    ", "     —    ", "     —    ", "     —    "
+		switch p.Kind {
+		case meshcheck.PrimitiveCube:
+			cornerStr = fmt.Sprintf("%8.4fmm", p.MaxCornerErr)
+		case meshcheck.PrimitiveCylinder:
+			if p.RimSamples > 0 {
+				rimMedStr = fmt.Sprintf("%8.5fmm", p.RimMedErr)
+				rimMaxStr = fmt.Sprintf("%8.5fmm", p.RimMaxErr)
+			} else {
+				rimMedStr = fmt.Sprintf("%10s", "0 samples")
+				rimMaxStr = fmt.Sprintf("%10s", "0 samples")
+			}
+		case meshcheck.PrimitiveWedge:
+			cornerStr = fmt.Sprintf("%8.4fmm", p.MaxCornerErr)
+			apexXStr = fmt.Sprintf("%8.4fmm", p.ApexMaxX)
+			bluntStr = fmt.Sprintf("%8.4fmm", p.ApexBlunting)
+		}
+		fmt.Printf("%-22s | %6d %6d | %s | %s %s | %s %s\n",
+			truncate(s.bodyName, 22), p.OffPlane10, p.OffPlane20,
+			cornerStr, rimMedStr, rimMaxStr, apexXStr, bluntStr)
+	}
+}
+
+func writeMarkdownReport(path, algo string, summaries []bodySummary) error {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "# Meshing Audit Report (`%s`)\n\n", algo)
+	fmt.Fprintf(&b, "| Body | Cat | Depth | Tris | Defects (H/NM/F/C/Fd/X) | Min Ang | p01 Ang | Max AR | p99 AR | Edge CV | p95 Err (mm) | Max Err (mm) | Inv | >10° | >20° | Smooth >10° | Smooth >20° | Vol (mm³) | Stage 1+2 | Stage 3 | Total |\n")
+	fmt.Fprintf(&b, "|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+	for _, s := range summaries {
+		defects := fmt.Sprintf("%d/%d/%d/%d/%d/%d",
+			s.rep.OpenEdges, s.rep.NonManifoldEdges, s.rep.FlippedEdges,
+			s.rep.CollapsedTris, s.rep.IsolatedFolds, s.rep.Crossings)
+		p95, maxE, inv, t10, t20, s10, s20 := "—", "—", "—", "—", "—", "—", "—"
+		if s.hasField {
+			p95 = fmt.Sprintf("%.2e", s.field.SurfErrP95)
+			maxE = fmt.Sprintf("%.2e", s.field.SurfErrMax)
+			inv = strconv.Itoa(s.field.InvertedTris)
+			t10 = fmt.Sprintf("%d (%.2f%%)", s.field.Tilted10, s.field.Tilted10Pct)
+			t20 = fmt.Sprintf("%d (%.2f%%)", s.field.Tilted20, s.field.Tilted20Pct)
+			s10 = fmt.Sprintf("%d (%.2f%%)", s.field.SmoothTilted10, s.field.SmoothTilted10Pct)
+			s20 = fmt.Sprintf("%d (%.2f%%)", s.field.SmoothTilted20, s.field.SmoothTilted20Pct)
+		}
+		st12 := "—"
+		if s.timing.hasS12 {
+			st12 = fmt.Sprintf("%.2fs", s.timing.stage12.Seconds())
+		}
+		st3 := "—"
+		if s.timing.hasS3 {
+			st3 = fmt.Sprintf("%.2fs", s.timing.stage3.Seconds())
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %d | %d | `%s` | %.2f° | %.2f° | %.2f | %.2f | %.3f | %s | %s | %s | %s | %s | %s | %s | %.2f | %s | %s | %.2fs |\n",
+			s.bodyName, s.category, s.depth, s.rep.Tris, defects,
+			s.rep.MinAngleDeg, s.rep.P01AngleDeg, s.rep.MaxAspect, s.rep.P99Aspect, s.rep.EdgeLenCV,
+			p95, maxE, inv, t10, t20, s10, s20, s.rep.SignedVolume, st12, st3, s.wallTime.Seconds())
+	}
+
+	hasPrims := false
+	for _, s := range summaries {
+		if s.prim.Valid {
+			hasPrims = true
+			break
+		}
+	}
+	if hasPrims {
+		fmt.Fprintf(&b, "\n## Analytical Primitive Fidelity\n\n")
+		fmt.Fprintf(&b, "| Primitive | Off-Plane >10° | Off-Plane >20° | Max Corner Err (mm) | Rim Med Err (mm) | Rim Max Err (mm) | Apex Max X (mm) | Apex Blunting (mm) |\n")
+		fmt.Fprintf(&b, "|---|---:|---:|---:|---:|---:|---:|---:|\n")
+		for _, s := range summaries {
+			if !s.prim.Valid {
+				continue
+			}
+			p := s.prim
+			corner, rimMed, rimMax, apexX, blunt := "—", "—", "—", "—", "—"
+			switch p.Kind {
+			case meshcheck.PrimitiveCube:
+				corner = fmt.Sprintf("%.4f", p.MaxCornerErr)
+			case meshcheck.PrimitiveCylinder:
+				if p.RimSamples > 0 {
+					rimMed = fmt.Sprintf("%.6f", p.RimMedErr)
+					rimMax = fmt.Sprintf("%.6f", p.RimMaxErr)
+				} else {
+					rimMed = "0 samples"
+					rimMax = "0 samples"
+				}
+			case meshcheck.PrimitiveWedge:
+				corner = fmt.Sprintf("%.4f", p.MaxCornerErr)
+				apexX = fmt.Sprintf("%.4f", p.ApexMaxX)
+				blunt = fmt.Sprintf("%.4f", p.ApexBlunting)
+			}
+			fmt.Fprintf(&b, "| `%s` | %d | %d | %s | %s | %s | %s | %s |\n",
+				s.bodyName, p.OffPlane10, p.OffPlane20, corner, rimMed, rimMax, apexX, blunt)
+		}
+	}
+
+	return os.WriteFile(path, b.Bytes(), 0o644)
 }
 
 func loadCompiledBodies(path, defaultName string) ([]bodyMesh, error) {
@@ -195,7 +593,9 @@ func loadCompiledBodies(path, defaultName string) ([]bodyMesh, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Multi-body GSL files write a ZIP of <bodyName>.stl; detect by ZIP magic.
+	// Multi-body GSL files write a ZIP of <bodyName>.stl in top-level return
+	// order; preserve that order so bodies align 1-to-1 with return expressions
+	// and per-body stderr phase logs.
 	if len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4 {
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
@@ -222,7 +622,6 @@ func loadCompiledBodies(path, defaultName string) ([]bodyMesh, error) {
 			name := strings.TrimSuffix(filepath.Base(f.Name), filepath.Ext(f.Name))
 			bodies = append(bodies, bodyMesh{name: name, stl: stlBytes, tris: tris})
 		}
-		sort.Slice(bodies, func(i, j int) bool { return bodies[i].name < bodies[j].name })
 		if len(bodies) == 0 {
 			return nil, fmt.Errorf("zip archive contained no .stl entries")
 		}
@@ -266,16 +665,6 @@ func normF32Key(v [3]float32) [3]uint32 {
 		return math.Float32bits(x)
 	}
 	return [3]uint32{norm(v[0]), norm(v[1]), norm(v[2])}
-}
-
-func lessKey(a, b [3]uint32) bool {
-	if a[0] != b[0] {
-		return a[0] < b[0]
-	}
-	if a[1] != b[1] {
-		return a[1] < b[1]
-	}
-	return a[2] < b[2]
 }
 
 // writeWeldedOBJ welds vertices by exact normalized IEEE-754 float32 bits and
@@ -322,114 +711,6 @@ func writeWeldedOBJ(path, objectName string, tris [][3][3]float32) (int, error) 
 		return 0, err
 	}
 	return len(verts), f.Close()
-}
-
-func analyzeMesh(tris [][3][3]float32, nVerts int) qualityReport {
-	type edgeKey struct{ a, b [3]uint32 }
-	type edgeStat struct{ uses, net int }
-	edges := make(map[edgeKey]edgeStat, len(tris)*3/2)
-
-	rep := qualityReport{
-		tris:        len(tris),
-		verts:       nVerts,
-		minEdge:     math.Inf(1),
-		minAngleDeg: 180.0,
-	}
-
-	for _, tri := range tris {
-		a, b, c := tri[0], tri[1], tri[2]
-		ka, kb, kc := normF32Key(a), normF32Key(b), normF32Key(c)
-
-		ab := [3]float32{b[0] - a[0], b[1] - a[1], b[2] - a[2]}
-		ac := [3]float32{c[0] - a[0], c[1] - a[1], c[2] - a[2]}
-		cx32 := ab[1]*ac[2] - ab[2]*ac[1]
-		cy32 := ab[2]*ac[0] - ab[0]*ac[2]
-		cz32 := ab[0]*ac[1] - ab[1]*ac[0]
-		crossNorm2 := cx32*cx32 + cy32*cy32 + cz32*cz32
-		if ka == kb || kb == kc || ka == kc || !(crossNorm2 > 0) || math.IsInf(float64(crossNorm2), 0) {
-			rep.collapsedTris++
-		}
-
-		keys := [3][3]uint32{ka, kb, kc}
-		for v := range 3 {
-			u, w := keys[v], keys[(v+1)%3]
-			if u == w {
-				continue
-			}
-			dir := 1
-			if lessKey(w, u) {
-				u, w = w, u
-				dir = -1
-			}
-			k := edgeKey{u, w}
-			st := edges[k]
-			st.uses++
-			st.net += dir
-			edges[k] = st
-		}
-
-		var p [3][3]float64
-		for v := range 3 {
-			for k := range 3 {
-				p[v][k] = float64(tri[v][k])
-			}
-		}
-		rep.signedVolume += (p[0][0]*(p[1][1]*p[2][2]-p[1][2]*p[2][1]) -
-			p[0][1]*(p[1][0]*p[2][2]-p[1][2]*p[2][0]) +
-			p[0][2]*(p[1][0]*p[2][1]-p[1][1]*p[2][0])) / 6.0
-
-		var l [3]float64
-		for v := range 3 {
-			u := p[(v+1)%3]
-			w := p[(v+2)%3]
-			dx, dy, dz := u[0]-w[0], u[1]-w[1], u[2]-w[2]
-			l[v] = math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if l[v] < rep.minEdge {
-				rep.minEdge = l[v]
-			}
-		}
-		ux, uy, uz := p[1][0]-p[0][0], p[1][1]-p[0][1], p[1][2]-p[0][2]
-		vx, vy, vz := p[2][0]-p[0][0], p[2][1]-p[0][1], p[2][2]-p[0][2]
-		cx, cy, cz := uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx
-		area2 := math.Sqrt(cx*cx + cy*cy + cz*cz)
-		maxL := math.Max(l[0], math.Max(l[1], l[2]))
-		if area2 > 0 {
-			alt := area2 / maxL
-			aspect := maxL / alt
-			if aspect > rep.maxAspect {
-				rep.maxAspect = aspect
-			}
-			for v := range 3 {
-				ea, eb, ec := l[(v+1)%3], l[(v+2)%3], l[v]
-				if ea > 0 && eb > 0 {
-					cosA := (ea*ea + eb*eb - ec*ec) / (2 * ea * eb)
-					cosA = math.Max(-1, math.Min(1, cosA))
-					ang := math.Acos(cosA) * 180 / math.Pi
-					if ang < rep.minAngleDeg {
-						rep.minAngleDeg = ang
-					}
-				}
-			}
-		} else {
-			rep.minAngleDeg = 0
-			rep.maxAspect = math.Inf(1)
-		}
-	}
-
-	for _, st := range edges {
-		switch {
-		case st.uses == 1:
-			rep.openEdges++
-		case st.uses != 2:
-			rep.nonManifoldEdges++
-		case st.net != 0:
-			rep.flippedEdges++
-		}
-	}
-
-	rep.isolatedFolds = len(meshcheck.IsolatedFolds(tris, meshcheck.DefaultFoldAngleDeg))
-	rep.crossings = len(meshcheck.Crossings(tris))
-	return rep
 }
 
 func truncate(s string, maxLen int) string {

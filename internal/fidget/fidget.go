@@ -571,8 +571,8 @@ func MeshStlCertifiedMDC(canvasIndex CanvasIndex, subdivisionLevel int, bbox [6]
 //     crease dihedral angle threshold in degrees.
 //   - targetEdgeLength: <= 0 derives target edge length automatically; > 0 sets
 //     an explicit target edge length in world units (mm).
-//   - adaptive: < 0 uses the default curvature-adaptive mode; 0 forces uniform
-//     edge length; > 0 enables curvature-adaptive sizing.
+//   - adaptive: < 0 delegates to the default mode (false, uniform edge length);
+//     0 forces uniform edge length; > 0 enables curvature-adaptive sizing.
 func MeshStlCertifiedMDCWithRemesh(
 	canvasIndex CanvasIndex,
 	subdivisionLevel int,

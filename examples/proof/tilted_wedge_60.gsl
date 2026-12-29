@@ -1,0 +1,12 @@
+// Analytical sharp-feature primitive: tilted 60-degree triangular-prism wedge.
+//
+// Matches third_party/fidget/fidget-mesh/tests/remesh.rs: apex at local x = 6,
+// back face at local x = -6, |z| <= 5, rotated by rx=0.22, ry=-0.35, rz=0.19 rad.
+// Recommended cubic bbox: -16,-16,-16,16,16,16 (depth 5 = 1.00 mm cell).
+@scene(32, 5)
+
+half = radians(30.0);
+top = (p.x - 6.0) * sin(half) + p.y * cos(half);
+bot = (p.x - 6.0) * sin(half) - p.y * cos(half);
+wedge = max(top, bot, -p.x - 6.0, abs(p.z) - 5.0);
+return transform.rotateZ(transform.rotateY(transform.rotateX(wedge, 0.22), -0.35), 0.19);

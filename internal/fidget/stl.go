@@ -37,8 +37,8 @@ const DefaultCertifiedMDCRemeshIterations = 5
 // threshold in degrees for AlgorithmCertifiedMDC Stage 3 remeshing.
 const DefaultCertifiedMDCCreaseAngleDeg = 30.0
 
-// CertifiedMDCAdaptiveAuto selects the default curvature-adaptive sizing mode for
-// AlgorithmCertifiedMDC Stage 3 remeshing.
+// CertifiedMDCAdaptiveAuto delegates sizing mode to the Rust default
+// (false, uniform edge length) for AlgorithmCertifiedMDC Stage 3 remeshing.
 const CertifiedMDCAdaptiveAuto = -1
 
 // STLOptions configures algorithm-specific post-processing for GenerateSTLWithOptions.
@@ -58,7 +58,7 @@ type STLOptions struct {
 	// AlgorithmCertifiedMDC Stage 3 remeshing (<= 0 derives it automatically).
 	TargetEdgeLength float64
 	// RemeshAdaptive overrides curvature-adaptive edge sizing for
-	// AlgorithmCertifiedMDC Stage 3 remeshing (nil uses the default).
+	// AlgorithmCertifiedMDC Stage 3 remeshing (nil defaults to false, i.e. uniform edge length).
 	RemeshAdaptive *bool
 }
 
