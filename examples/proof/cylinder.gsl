@@ -1,0 +1,8 @@
+// Analytical sharp-feature primitive: axis-aligned cylinder (R = 5.3 mm, H = 6.2 mm).
+//
+// Tests circular 90-degree sharp rims aligned with the Z axis
+// (volume = pi * 5.3^2 * 6.2 mm^3).
+// Recommended cubic bbox: -8,-8,-8,8,8,8 (depth 5 = 0.50 mm cell).
+@scene(20, 2)
+
+return max(length([p.x, p.y]) - 5.3, abs(p.z) - 3.1);

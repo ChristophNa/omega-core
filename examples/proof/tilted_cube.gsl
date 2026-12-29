@@ -1,0 +1,9 @@
+// Analytical sharp-feature primitive: tilted 20 mm cube.
+//
+// Isolates tilted 90-degree edges and 3-plane corners from acute wedge angles
+// (volume = 8000 mm^3, Euler rotation rx=0.41, ry=0.63, rz=0.27 rad).
+// Recommended cubic bbox: -20,-20,-20,20,20,20 (depth 5 = 1.25 mm cell).
+@scene(40, 5)
+
+cube = max(abs(p.x), abs(p.y), abs(p.z)) - 10.0;
+return transform.rotateZ(transform.rotateY(transform.rotateX(cube, 0.41), 0.63), 0.27);

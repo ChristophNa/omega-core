@@ -1,0 +1,9 @@
+// Analytical sharp-feature primitive: tilted cylinder (R = 5.3 mm, H = 6.2 mm).
+//
+// Tests circular 90-degree sharp rims rotated off grid axes
+// (volume = pi * 5.3^2 * 6.2 mm^3, rx=0.41, ry=0.63, rz=0.27 rad).
+// Recommended cubic bbox: -8,-8,-8,8,8,8 (depth 5 = 0.50 mm cell).
+@scene(20, 2)
+
+cyl = max(length([p.x, p.y]) - 5.3, abs(p.z) - 3.1);
+return transform.rotateZ(transform.rotateY(transform.rotateX(cyl, 0.41), 0.63), 0.27);
