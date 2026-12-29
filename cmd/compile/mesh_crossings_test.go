@@ -469,14 +469,9 @@ func measureFEAQuality(tris [][3][3]float32) feaQuality {
 
 func meshedDefault(t *testing.T, path string, args ...string) [][3][3]float32 {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "part.stl")
-	var stdout, stderr bytes.Buffer
-	cmdArgs := append([]string{"-t", "stl", "--no-meta", "-o", out}, args...)
-	cmdArgs = append(cmdArgs, path)
-	require.NoError(t, cli.Run(cmdArgs, nil, &stdout, &stderr), "%s (default): %s", path, stderr.String())
-	data, err := os.ReadFile(out)
-	require.NoError(t, err)
-	return stlTriangles(t, data)
+	bodies, _ := cachedCompileDefaultSTL(t, path, args...)
+	require.Len(t, bodies, 1, "%s (default): expected single-body STL", path)
+	return bodies[0].tris
 }
 
 // Issue #18: default --algo (omitted) uses certified-mdc with Stage 3 remeshing,
@@ -1019,51 +1014,38 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 	}
 	for _, cd := range conrodDepths {
 		t.Run("conrod_d"+cd.depth, func(t *testing.T) {
-			out := filepath.Join(t.TempDir(), "conrod.zip")
-			var stdout, stderr bytes.Buffer
-			require.NoError(t, cli.Run([]string{
-				"-t", "stl", "--subdivision", cd.depth,
-				"--no-meta", "-o", out, conrodPath,
-			}, nil, &stdout, &stderr), stderr.String())
-
-			zr, err := zip.OpenReader(out)
-			require.NoError(t, err)
-			defer zr.Close()
+			bodies, _ := cachedCompileDefaultSTL(t, conrodPath, "--subdivision", cd.depth)
 
 			wantBodies := map[string]struct {
 				expr   string
 				vol    float64
 				relTol float64
 			}{
-				"rod.stl": {expr: "rod", vol: 41161.8, relTol: 0.02},
-				"cap.stl": {expr: "cap", vol: 14914.9, relTol: 0.02},
+				"rod": {expr: "rod", vol: 41161.8, relTol: 0.02},
+				"cap": {expr: "cap", vol: 14914.9, relTol: 0.02},
 			}
 			seen := map[string]bool{}
-			for _, f := range zr.File {
-				spec, ok := wantBodies[f.Name]
-				require.True(t, ok, "unexpected zip entry %q", f.Name)
-				seen[f.Name] = true
-				rc, openErr := f.Open()
-				require.NoError(t, openErr)
-				data, readErr := io.ReadAll(rc)
-				require.NoError(t, rc.Close())
-				require.NoError(t, readErr)
+			for _, body := range bodies {
+				spec, ok := wantBodies[body.name]
+				require.True(t, ok, "unexpected conrod body %q", body.name)
+				seen[body.name] = true
+				fName := body.name + ".stl"
 
-				tris := stlTriangles(t, data)
+				tris := body.tris
 				assertCertifiedMDCQuality(
-					t, ev, "certified-mdc/d"+cd.depth+"/"+f.Name,
+					t, ev, "certified-mdc/d"+cd.depth+"/"+fName,
 					tris, conrodCode, spec.expr,
 					spec.vol, spec.relTol, cd.maxP95, cd.maxErr, 0, true,
 				)
 				q := measureFEAQuality(tris)
-				t.Logf("conrod_d%s/%s: tris=%d minAng=%.2f° maxAR=%.2f", cd.depth, f.Name, len(tris), q.minAngleDeg, q.maxAspect)
-				assert.True(t, q.minAngleDeg >= 15.0, "conrod_d%s/%s min_angle %.2f° < 15°", cd.depth, f.Name, q.minAngleDeg)
-				assert.True(t, q.maxAspect <= 10.0, "conrod_d%s/%s max_aspect_ratio %.2f > 10", cd.depth, f.Name, q.maxAspect)
+				t.Logf("conrod_d%s/%s: tris=%d minAng=%.2f° maxAR=%.2f", cd.depth, fName, len(tris), q.minAngleDeg, q.maxAspect)
+				assert.True(t, q.minAngleDeg >= 15.0, "conrod_d%s/%s min_angle %.2f° < 15°", cd.depth, fName, q.minAngleDeg)
+				assert.True(t, q.maxAspect <= 10.0, "conrod_d%s/%s max_aspect_ratio %.2f > 10", cd.depth, fName, q.maxAspect)
 
 				// Issue #20: verify no Stage 2 boxy dimple, wall-crowded edge,
 				// or off-surface step in the conrod d7 big-end shoulder region
 				// (19.5..21.5, ±19.0..20.5, ±7.8..9.5).
-				if cd.depth == "7" && f.Name == "rod.stl" {
+				if cd.depth == "7" && body.name == "rod" {
 					type vKey = [3]uint32
 					type eKey struct{ a, b vKey }
 					edgeNorms := make(map[eKey][][3]float64)

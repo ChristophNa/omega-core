@@ -99,6 +99,7 @@ type PrimitiveSpec struct {
 // recovery metrics on a primitive fixture.
 type PrimitiveFidelity struct {
 	Valid        bool
+	Kind         PrimitiveKind
 	OffPlane10   int     // triangles tilted > 10° off every analytical surface normal
 	OffPlane20   int     // triangles tilted > 20° off every analytical surface normal
 	MaxCornerErr float64 // worst distance (mm) from any analytical corner to nearest mesh vertex
@@ -497,7 +498,7 @@ func AuditPrimitive(tris [][3][3]float32, spec PrimitiveSpec) PrimitiveFidelity 
 	if spec.Kind == PrimitiveNone || len(tris) == 0 {
 		return PrimitiveFidelity{}
 	}
-	out := PrimitiveFidelity{Valid: true}
+	out := PrimitiveFidelity{Valid: true, Kind: spec.Kind}
 
 	// Weld vertices in local primitive frame.
 	vertMap := make(map[vKey]int, len(tris)/2)

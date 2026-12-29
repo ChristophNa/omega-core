@@ -492,13 +492,19 @@ func printPrimitiveTable(summaries []bodySummary) {
 	for _, s := range prims {
 		p := s.prim
 		cornerStr, rimMedStr, rimMaxStr, apexXStr, bluntStr := "     —    ", "     —    ", "     —    ", "     —    ", "     —    "
-		if p.RimSamples > 0 {
-			rimMedStr = fmt.Sprintf("%8.5fmm", p.RimMedErr)
-			rimMaxStr = fmt.Sprintf("%8.5fmm", p.RimMaxErr)
-		} else {
+		switch p.Kind {
+		case meshcheck.PrimitiveCube:
 			cornerStr = fmt.Sprintf("%8.4fmm", p.MaxCornerErr)
-		}
-		if p.ApexMaxX != 0 || p.ApexBlunting > 0 {
+		case meshcheck.PrimitiveCylinder:
+			if p.RimSamples > 0 {
+				rimMedStr = fmt.Sprintf("%8.5fmm", p.RimMedErr)
+				rimMaxStr = fmt.Sprintf("%8.5fmm", p.RimMaxErr)
+			} else {
+				rimMedStr = fmt.Sprintf("%10s", "0 samples")
+				rimMaxStr = fmt.Sprintf("%10s", "0 samples")
+			}
+		case meshcheck.PrimitiveWedge:
+			cornerStr = fmt.Sprintf("%8.4fmm", p.MaxCornerErr)
 			apexXStr = fmt.Sprintf("%8.4fmm", p.ApexMaxX)
 			bluntStr = fmt.Sprintf("%8.4fmm", p.ApexBlunting)
 		}
@@ -558,13 +564,19 @@ func writeMarkdownReport(path, algo string, summaries []bodySummary) error {
 			}
 			p := s.prim
 			corner, rimMed, rimMax, apexX, blunt := "—", "—", "—", "—", "—"
-			if p.RimSamples > 0 {
-				rimMed = fmt.Sprintf("%.6f", p.RimMedErr)
-				rimMax = fmt.Sprintf("%.6f", p.RimMaxErr)
-			} else {
+			switch p.Kind {
+			case meshcheck.PrimitiveCube:
 				corner = fmt.Sprintf("%.4f", p.MaxCornerErr)
-			}
-			if p.ApexMaxX != 0 || p.ApexBlunting > 0 {
+			case meshcheck.PrimitiveCylinder:
+				if p.RimSamples > 0 {
+					rimMed = fmt.Sprintf("%.6f", p.RimMedErr)
+					rimMax = fmt.Sprintf("%.6f", p.RimMaxErr)
+				} else {
+					rimMed = "0 samples"
+					rimMax = "0 samples"
+				}
+			case meshcheck.PrimitiveWedge:
+				corner = fmt.Sprintf("%.4f", p.MaxCornerErr)
 				apexX = fmt.Sprintf("%.4f", p.ApexMaxX)
 				blunt = fmt.Sprintf("%.4f", p.ApexBlunting)
 			}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,39 +26,60 @@ type corpusBodySTL struct {
 	tris [][3][3]float32
 }
 
-func compileCorpusEntry(t testing.TB, entry meshcheck.CorpusEntry, extraArgs ...string) ([]corpusBodySTL, time.Duration) {
+type cachedSTLResult struct {
+	bodies  []corpusBodySTL
+	elapsed time.Duration
+}
+
+var (
+	stlCacheMu sync.Mutex
+	stlCache   = map[string]cachedSTLResult{}
+)
+
+// canonicalFixturePath maps identical testdata/mesh fixtures onto their
+// canonical examples/proof counterparts so in-process test memoization avoids
+// duplicate Stage 3 compiles of identical geometries within the same go test run.
+func canonicalFixturePath(path string) string {
+	clean := filepath.ToSlash(filepath.Clean(path))
+	switch clean {
+	case "testdata/mesh/cube_tilted.gsl":
+		return "../../examples/proof/tilted_cube.gsl"
+	case "testdata/mesh/wedge60.gsl":
+		return "../../examples/proof/tilted_wedge_60.gsl"
+	case "testdata/mesh/wedge30.gsl":
+		return "../../examples/proof/tilted_wedge_30.gsl"
+	case "testdata/mesh/wedge10.gsl":
+		return "../../examples/proof/tilted_wedge_10.gsl"
+	case "testdata/mesh/wedge05.gsl":
+		return "../../examples/proof/tilted_wedge_05.gsl"
+	default:
+		return clean
+	}
+}
+
+func compileDefaultSTLUncached(t testing.TB, gslPath string, args ...string) ([]corpusBodySTL, time.Duration) {
 	t.Helper()
-	gslPath := filepath.Join("..", "..", filepath.FromSlash(entry.Path))
-	out := filepath.Join(t.TempDir(), entry.Name+".out")
-	args := []string{
-		"-t", "stl",
-		"--subdivision", strconv.Itoa(entry.Subdivision),
-		"--no-meta",
-		"-o", out,
-	}
-	if entry.BBox != "" {
-		args = append(args, "--bbox="+entry.BBox)
-	}
-	args = append(args, extraArgs...)
-	args = append(args, gslPath)
+	out := filepath.Join(t.TempDir(), "part.out")
+	cmdArgs := append([]string{"-t", "stl", "--no-meta", "-o", out}, args...)
+	cmdArgs = append(cmdArgs, gslPath)
 
 	var stdout, stderr bytes.Buffer
 	t0 := time.Now()
-	err := cli.Run(args, nil, &stdout, &stderr)
+	err := cli.Run(cmdArgs, nil, &stdout, &stderr)
 	elapsed := time.Since(t0)
 	if err != nil {
-		t.Fatalf("%s: cli.Run failed: %v\n%s", entry.Name, err, stderr.String())
+		t.Fatalf("%s: cli.Run failed: %v\n%s", gslPath, err, stderr.String())
 	}
 
 	data, err := os.ReadFile(out)
 	if err != nil {
-		t.Fatalf("%s: read output: %v", entry.Name, err)
+		t.Fatalf("%s: read output: %v", gslPath, err)
 	}
 	// Multi-body files produce a zip archive in top-level return order.
 	if len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4 {
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
-			t.Fatalf("%s: open zip: %v", entry.Name, err)
+			t.Fatalf("%s: open zip: %v", gslPath, err)
 		}
 		var bodies []corpusBodySTL
 		for _, f := range zr.File {
@@ -66,22 +88,66 @@ func compileCorpusEntry(t testing.TB, entry meshcheck.CorpusEntry, extraArgs ...
 			}
 			rc, err := f.Open()
 			if err != nil {
-				t.Fatalf("%s/%s: open zip entry: %v", entry.Name, f.Name, err)
+				t.Fatalf("%s/%s: open zip entry: %v", gslPath, f.Name, err)
 			}
 			b, err := io.ReadAll(rc)
 			_ = rc.Close()
 			if err != nil {
-				t.Fatalf("%s/%s: read zip entry: %v", entry.Name, f.Name, err)
+				t.Fatalf("%s/%s: read zip entry: %v", gslPath, f.Name, err)
 			}
 			name := strings.TrimSuffix(filepath.Base(f.Name), filepath.Ext(f.Name))
 			bodies = append(bodies, corpusBodySTL{name: name, tris: decodeSTLBytes(t, b)})
 		}
 		if len(bodies) == 0 {
-			t.Fatalf("%s: zip contained no .stl entries", entry.Name)
+			t.Fatalf("%s: zip contained no .stl entries", gslPath)
 		}
 		return bodies, elapsed
 	}
-	return []corpusBodySTL{{name: entry.Name, tris: decodeSTLBytes(t, data)}}, elapsed
+	stem := strings.TrimSuffix(filepath.Base(gslPath), filepath.Ext(gslPath))
+	return []corpusBodySTL{{name: stem, tris: decodeSTLBytes(t, data)}}, elapsed
+}
+
+// cachedCompileDefaultSTL memoizes default-algo STL compilations within a
+// single test binary invocation so overlapping corpus and legacy tests do not
+// repeat identical Stage 3 runs. Benchmarks bypass this cache via
+// compileCorpusEntryUncached.
+func cachedCompileDefaultSTL(t testing.TB, gslPath string, args ...string) ([]corpusBodySTL, time.Duration) {
+	t.Helper()
+	key := canonicalFixturePath(gslPath) + "\x00" + strings.Join(args, "\x00")
+	stlCacheMu.Lock()
+	if hit, ok := stlCache[key]; ok {
+		stlCacheMu.Unlock()
+		return hit.bodies, hit.elapsed
+	}
+	stlCacheMu.Unlock()
+
+	bodies, elapsed := compileDefaultSTLUncached(t, gslPath, args...)
+	stlCacheMu.Lock()
+	stlCache[key] = cachedSTLResult{bodies: bodies, elapsed: elapsed}
+	stlCacheMu.Unlock()
+	return bodies, elapsed
+}
+
+func corpusEntryArgs(entry meshcheck.CorpusEntry, extraArgs ...string) (string, []string) {
+	gslPath := filepath.Join("..", "..", filepath.FromSlash(entry.Path))
+	args := []string{"--subdivision", strconv.Itoa(entry.Subdivision)}
+	if entry.BBox != "" {
+		args = append(args, "--bbox="+entry.BBox)
+	}
+	args = append(args, extraArgs...)
+	return gslPath, args
+}
+
+func compileCorpusEntry(t testing.TB, entry meshcheck.CorpusEntry, extraArgs ...string) ([]corpusBodySTL, time.Duration) {
+	t.Helper()
+	gslPath, args := corpusEntryArgs(entry, extraArgs...)
+	return cachedCompileDefaultSTL(t, gslPath, args...)
+}
+
+func compileCorpusEntryUncached(t testing.TB, entry meshcheck.CorpusEntry, extraArgs ...string) ([]corpusBodySTL, time.Duration) {
+	t.Helper()
+	gslPath, args := corpusEntryArgs(entry, extraArgs...)
+	return compileDefaultSTLUncached(t, gslPath, args...)
 }
 
 func decodeSTLBytes(t testing.TB, data []byte) [][3][3]float32 {
@@ -204,6 +270,8 @@ func TestRun_STL_EngineeringCorpus(t *testing.T) {
 					expr = spec.Expr
 				}
 				ff := auditCorpusField(t, ev, gslCode, expr, b.tris)
+				require.True(t, ff.VertSamples > 0, "%s: expected valid vertex gradient samples", label)
+				require.True(t, ff.CentroidSamples > 0, "%s: expected valid centroid gradient samples", label)
 				if spec.MaxSurfErrP95 > 0 {
 					assert.True(t, ff.SurfErrP95 <= spec.MaxSurfErrP95,
 						"%s: |f|/|∇f| p95=%.6f mm > %.6f mm", label, ff.SurfErrP95, spec.MaxSurfErrP95)
@@ -291,7 +359,7 @@ func benchmarkConrod(b *testing.B, depth int) {
 
 	b.ResetTimer()
 	for range b.N {
-		bodies, _ := compileCorpusEntry(b, entry)
+		bodies, _ := compileCorpusEntryUncached(b, entry)
 		b.StopTimer()
 		totalTris = 0
 		worstMinAng = 180.0

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/Gradient-Control-Laboratories/omega-core/internal/meshcheck"
 )
 
 func TestParseCertifiedMDCTimings(t *testing.T) {
@@ -57,5 +62,53 @@ func TestResolveTargets_CorpusAndExplicit(t *testing.T) {
 	// Unknown corpus entry returns an error.
 	if _, err := resolveTargets("does_not_exist", nil, 6, false, "", false); err == nil {
 		t.Fatalf("expected error for unknown corpus name")
+	}
+}
+
+func TestWriteMarkdownReport_PrimitiveKindFormatting(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "report.md")
+	summaries := []bodySummary{
+		{
+			bodyName: "smoothed_cyl",
+			category: "primitive",
+			depth:    5,
+			rep:      meshcheck.Report{Tris: 100, SignedVolume: 500},
+			prim: meshcheck.PrimitiveFidelity{
+				Valid:      true,
+				Kind:       meshcheck.PrimitiveCylinder,
+				OffPlane10: 5,
+				OffPlane20: 3,
+				RimSamples: 0,
+			},
+			ok: true,
+		},
+		{
+			bodyName: "zero_apex_wedge",
+			category: "primitive",
+			depth:    5,
+			rep:      meshcheck.Report{Tris: 100, SignedVolume: 500},
+			prim: meshcheck.PrimitiveFidelity{
+				Valid:        true,
+				Kind:         meshcheck.PrimitiveWedge,
+				MaxCornerErr: 0.1234,
+				ApexMaxX:     0.0,
+				ApexBlunting: 0.0,
+			},
+			ok: true,
+		},
+	}
+	if err := writeMarkdownReport(out, "certified-mdc", summaries); err != nil {
+		t.Fatalf("writeMarkdownReport: %v", err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read report: %v", err)
+	}
+	md := string(raw)
+	if !strings.Contains(md, "| `smoothed_cyl` | 5 | 3 | — | 0 samples | 0 samples | — | — |") {
+		t.Fatalf("expected cylinder with 0 rim samples to display '0 samples' and '—' corner, got:\n%s", md)
+	}
+	if !strings.Contains(md, "| `zero_apex_wedge` | 0 | 0 | 0.1234 | — | — | 0.0000 | 0.0000 |") {
+		t.Fatalf("expected wedge with ApexMaxX=0 to display numeric apex columns, got:\n%s", md)
 	}
 }

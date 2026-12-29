@@ -158,7 +158,7 @@ func TestAuditPrimitive_TiltedCubeAndWedgeDetectsDefects(t *testing.T) {
 	cleanCube := rotateTris(makeCubeTris(10.0), rot)
 
 	pf := AuditPrimitive(cleanCube, cubeSpec)
-	if !pf.Valid || pf.OffPlane10 != 0 || pf.OffPlane20 != 0 || pf.MaxCornerErr > 1e-4 {
+	if !pf.Valid || pf.Kind != PrimitiveCube || pf.OffPlane10 != 0 || pf.OffPlane20 != 0 || pf.MaxCornerErr > 1e-4 {
 		t.Fatalf("expected exact tilted cube recovery, got %+v", pf)
 	}
 
@@ -209,7 +209,7 @@ func TestAuditPrimitive_TiltedCubeAndWedgeDetectsDefects(t *testing.T) {
 		wTris[i] = [3][3]float32{wv[f[0]], wv[f[1]], wv[f[2]]}
 	}
 	pfW := AuditPrimitive(rotateTris(wTris, wedgeRot), wedgeSpec)
-	if !pfW.Valid || pfW.OffPlane10 != 0 || pfW.OffPlane20 != 0 || pfW.MaxCornerErr > 1e-4 || pfW.ApexBlunting > 1e-4 {
+	if !pfW.Valid || pfW.Kind != PrimitiveWedge || pfW.OffPlane10 != 0 || pfW.OffPlane20 != 0 || pfW.MaxCornerErr > 1e-4 || pfW.ApexBlunting > 1e-4 {
 		t.Fatalf("expected exact tilted wedge recovery, got %+v", pfW)
 	}
 
