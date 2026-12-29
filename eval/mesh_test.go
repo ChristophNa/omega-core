@@ -237,13 +237,80 @@ func TestMeshBodiesAndRegion_MDCRepair(t *testing.T) {
 	}
 }
 
-// Default empty Algorithm uses simplex with auto-decimation; SimplifyTolerance
-// == 0 produces the raw undecimated mesh and invalid values are rejected.
-func TestMeshBall_DefaultSimplexAndSimplifyTolerance(t *testing.T) {
+// Default empty Algorithm uses certified-mdc with Stage 3 remeshing;
+// RemeshIterations == 0 returns the raw Stage 1+2 mesh, and invalid remesh
+// options are rejected.
+func TestMeshBall_DefaultCertifiedMDCAndRemeshOptions(t *testing.T) {
+	e := eval.New(&source.MockManager{}, nil)
+
+	var remBuf bytes.Buffer
+	remRes, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &remBuf, eval.MeshOptions{Subdivision: 5})
+	require.NoError(t, err)
+	require.Len(t, remRes.Bodies, 1)
+	body := remRes.Bodies[0]
+	assert.Equal(t, "ball", body.Name)
+	assert.Equal(t, 0, body.OpenEdges)
+	assert.Equal(t, 0, body.NonManifoldEdges)
+	exact := 4 * math.Pi * 125 / 3
+	assert.True(t, math.Abs(body.VolumeMm3-exact) <= 0.02*exact, "mesh volume %g, want %g within 2%%", body.VolumeMm3, exact)
+
+	nodes := readGLBNodes(t, remBuf.Bytes())
+	require.Len(t, nodes, 1)
+	require.Equal(t, len(nodes[0].positions), len(nodes[0].normals), "a normal per vertex")
+
+	zeroIters := 0
+	var rawBuf bytes.Buffer
+	rawRes, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &rawBuf, eval.MeshOptions{
+		Subdivision:      5,
+		RemeshIterations: &zeroIters,
+	})
+	require.NoError(t, err)
+	require.Len(t, rawRes.Bodies, 1)
+	assert.Equal(t, 0, rawRes.Bodies[0].OpenEdges)
+	assert.Equal(t, 0, rawRes.Bodies[0].NonManifoldEdges)
+	assert.True(t, math.Abs(rawRes.Bodies[0].VolumeMm3-exact) <= 0.02*exact, "raw mesh volume %g, want %g within 2%%", rawRes.Bodies[0].VolumeMm3, exact)
+
+	iters := 3
+	crease := 35.0
+	targetL := 1.2
+	adaptive := false
+	var tunedBuf bytes.Buffer
+	tunedRes, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &tunedBuf, eval.MeshOptions{
+		Subdivision:      5,
+		RemeshIterations: &iters,
+		CreaseAngleDeg:   &crease,
+		TargetEdgeLength: &targetL,
+		RemeshAdaptive:   &adaptive,
+	})
+	require.NoError(t, err)
+	require.Len(t, tunedRes.Bodies, 1)
+	assert.Equal(t, 0, tunedRes.Bodies[0].OpenEdges)
+	assert.Equal(t, 0, tunedRes.Bodies[0].NonManifoldEdges)
+
+	negIters := -1
+	var errBuf bytes.Buffer
+	_, err = e.Mesh(t.Context(), nil, meshBallDoc, "", &errBuf, eval.MeshOptions{Subdivision: 5, RemeshIterations: &negIters})
+	assert.Error(t, err, "expected error for negative RemeshIterations")
+
+	for _, bad := range []float64{0, -5, 181, math.NaN(), math.Inf(1)} {
+		deg := bad
+		_, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &errBuf, eval.MeshOptions{Subdivision: 5, CreaseAngleDeg: &deg})
+		assert.Error(t, err, "expected error for CreaseAngleDeg=%g", bad)
+	}
+	for _, bad := range []float64{-0.1, math.NaN(), math.Inf(1)} {
+		l := bad
+		_, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &errBuf, eval.MeshOptions{Subdivision: 5, TargetEdgeLength: &l})
+		assert.Error(t, err, "expected error for TargetEdgeLength=%g", bad)
+	}
+}
+
+// Explicit Algorithm "simplex" uses auto-decimation; SimplifyTolerance == 0
+// produces the raw undecimated mesh and invalid values are rejected.
+func TestMeshBall_SimplexAndSimplifyTolerance(t *testing.T) {
 	e := eval.New(&source.MockManager{}, nil)
 
 	var decBuf bytes.Buffer
-	decRes, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &decBuf, eval.MeshOptions{Subdivision: 6})
+	decRes, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &decBuf, eval.MeshOptions{Subdivision: 6, Algorithm: "simplex"})
 	require.NoError(t, err)
 	require.Len(t, decRes.Bodies, 1)
 	body := decRes.Bodies[0]
@@ -261,6 +328,7 @@ func TestMeshBall_DefaultSimplexAndSimplifyTolerance(t *testing.T) {
 	var rawBuf bytes.Buffer
 	rawRes, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &rawBuf, eval.MeshOptions{
 		Subdivision:       6,
+		Algorithm:         "simplex",
 		SimplifyTolerance: &rawTol,
 	})
 	require.NoError(t, err)
@@ -276,6 +344,7 @@ func TestMeshBall_DefaultSimplexAndSimplifyTolerance(t *testing.T) {
 		var errBuf bytes.Buffer
 		_, err := e.Mesh(t.Context(), nil, meshBallDoc, "", &errBuf, eval.MeshOptions{
 			Subdivision:       6,
+			Algorithm:         "simplex",
 			SimplifyTolerance: &tol,
 		})
 		assert.Error(t, err, "expected error for SimplifyTolerance=%g", bad)

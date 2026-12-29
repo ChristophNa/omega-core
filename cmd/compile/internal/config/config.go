@@ -55,25 +55,33 @@ type Config struct {
 	// Views, Width, Height, Extent, Light and Device are the png target's: the cameras, one panel's size in pixels,
 	// the scene's half-size (0 frames the geometry), the light studio ground and what finds the hits, "trace" or
 	// "fidget" (eval.LitOptions.Device).
-	Views          string
-	Width          int
-	Height         int
-	Extent         float64
-	Light          bool
-	Device         string
-	Algo           string
-	SimplifyTol    float64
-	HasSimplifyTol bool
-	Coatings       bool // the mesh targets': each surface moved by its materials' coatings
-	Relief         bool // and by their relief
-	Time           float64
-	OptLevel       int
-	Standalone     bool
-	Verbose        bool
-	Help           bool
-	Version        bool
-	Sources        []string
-	IsStdin        bool
+	Views               string
+	Width               int
+	Height              int
+	Extent              float64
+	Light               bool
+	Device              string
+	Algo                string
+	SimplifyTol         float64
+	HasSimplifyTol      bool
+	RemeshIterations    int
+	HasRemeshIterations bool
+	CreaseAngle         float64
+	HasCreaseAngle      bool
+	TargetEdgeLength    float64
+	HasTargetEdgeLength bool
+	RemeshAdaptive      bool
+	HasRemeshAdaptive   bool
+	Coatings            bool // the mesh targets': each surface moved by its materials' coatings
+	Relief              bool // and by their relief
+	Time                float64
+	OptLevel            int
+	Standalone          bool
+	Verbose             bool
+	Help                bool
+	Version             bool
+	Sources             []string
+	IsStdin             bool
 }
 
 // defaultExt returns the file extension corresponding to the configured target.
@@ -143,28 +151,32 @@ func ParseFlags(args []string) (*Config, error) {
 	fs.SetOutput(io.Discard)
 
 	var (
-		targetStr   string
-		outputStr   string
-		metaStr     string
-		noMeta      bool
-		sourcePaths multiStringFlag
-		subdivision int
-		bboxStr     string
-		algo        string
-		simplifyTol float64
-		coatings    bool
-		relief      bool
-		timeSec     float64
-		optLevel    int
-		standalone  bool
-		verbose     bool
-		help        bool
-		showVersion bool
-		views       string
-		sizeStr     string
-		extent      float64
-		light       bool
-		device      string
+		targetStr        string
+		outputStr        string
+		metaStr          string
+		noMeta           bool
+		sourcePaths      multiStringFlag
+		subdivision      int
+		bboxStr          string
+		algo             string
+		simplifyTol      float64
+		remeshIterations int
+		creaseAngle      float64
+		targetEdgeLength float64
+		remeshAdaptive   bool
+		coatings         bool
+		relief           bool
+		timeSec          float64
+		optLevel         int
+		standalone       bool
+		verbose          bool
+		help             bool
+		showVersion      bool
+		views            string
+		sizeStr          string
+		extent           float64
+		light            bool
+		device           string
 	)
 
 	// Target flag (-t, --target)
@@ -187,8 +199,12 @@ func ParseFlags(args []string) (*Config, error) {
 	// Meshing flags
 	fs.IntVar(&subdivision, "subdivision", 9, "Octree subdivision depth for mesh polygonization")
 	fs.StringVar(&bboxStr, "bbox", "", "Bounding box as minX,minY,minZ,maxX,maxY,maxZ, or auto: the box the field fills (default: the @scene box, or auto without one)")
-	fs.StringVar(&algo, "algo", "simplex", "Meshing algorithm (simplex, certified-mdc, mdc-repair, mdc, or marching-cubes)")
+	fs.StringVar(&algo, "algo", "certified-mdc", "Meshing algorithm (certified-mdc, simplex, mdc-repair, mdc, or marching-cubes)")
 	fs.Float64Var(&simplifyTol, "simplify-tol", -1, "Post-meshing QEM decimation tolerance in mm for simplex (default: auto cell-scaled; 0 disables decimation)")
+	fs.IntVar(&remeshIterations, "remesh-iterations", 5, "Stage 3 isotropic remeshing iterations for certified-mdc (0 disables Stage 3 for raw Stage 1+2 output)")
+	fs.Float64Var(&creaseAngle, "crease-angle", 30.0, "Sharp crease dihedral angle threshold in degrees for certified-mdc remeshing")
+	fs.Float64Var(&targetEdgeLength, "target-edge-length", 0.0, "Target edge length in mm for certified-mdc remeshing (0 derives it automatically)")
+	fs.BoolVar(&remeshAdaptive, "remesh-adaptive", false, "Use curvature-adaptive edge sizing for certified-mdc Stage 3 remeshing (default: uniform)")
 	fs.BoolVar(&coatings, "coatings", false, "Mesh each surface moved out by its materials' coatings")
 	fs.BoolVar(&relief, "relief", false, "Mesh each surface moved by its materials' relief")
 	fs.Float64Var(&timeSec, "time", 0.0, "Animation time in seconds")
@@ -235,19 +251,43 @@ func ParseFlags(args []string) (*Config, error) {
 
 	algo = strings.ToLower(strings.TrimSpace(algo))
 	switch algo {
-	case "simplex", "certified-mdc", "mdc-repair", "mdc", "marching-cubes":
+	case "certified-mdc", "simplex", "mdc-repair", "mdc", "marching-cubes":
 	default:
-		return nil, fmt.Errorf("unsupported --algo %q; must be one of simplex, certified-mdc, mdc-repair, mdc, marching-cubes", algo)
+		return nil, fmt.Errorf("unsupported --algo %q; must be one of certified-mdc, simplex, mdc-repair, mdc, marching-cubes", algo)
 	}
 
-	hasSimplifyTol := false
+	var (
+		hasSimplifyTol      bool
+		hasRemeshIterations bool
+		hasCreaseAngle      bool
+		hasTargetEdgeLength bool
+		hasRemeshAdaptive   bool
+	)
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "simplify-tol" {
+		switch f.Name {
+		case "simplify-tol":
 			hasSimplifyTol = true
+		case "remesh-iterations":
+			hasRemeshIterations = true
+		case "crease-angle":
+			hasCreaseAngle = true
+		case "target-edge-length":
+			hasTargetEdgeLength = true
+		case "remesh-adaptive":
+			hasRemeshAdaptive = true
 		}
 	})
 	if hasSimplifyTol && (math.IsNaN(simplifyTol) || math.IsInf(simplifyTol, 0) || simplifyTol < 0) {
 		return nil, fmt.Errorf("invalid --simplify-tol %g; expected finite value >= 0 (0 disables decimation)", simplifyTol)
+	}
+	if remeshIterations < 0 {
+		return nil, fmt.Errorf("invalid --remesh-iterations %d; expected >= 0 (0 disables Stage 3)", remeshIterations)
+	}
+	if math.IsNaN(creaseAngle) || math.IsInf(creaseAngle, 0) || creaseAngle <= 0 || creaseAngle > 180 {
+		return nil, fmt.Errorf("invalid --crease-angle %g; expected finite value in (0, 180] degrees", creaseAngle)
+	}
+	if math.IsNaN(targetEdgeLength) || math.IsInf(targetEdgeLength, 0) || targetEdgeLength < 0 {
+		return nil, fmt.Errorf("invalid --target-edge-length %g; expected finite value >= 0 (0 selects auto)", targetEdgeLength)
 	}
 
 	var (
@@ -279,33 +319,41 @@ func ParseFlags(args []string) (*Config, error) {
 	isStdin := len(sources) == 0
 
 	return &Config{
-		Target:         target,
-		OutputPath:     outputStr,
-		MetaPath:       metaStr,
-		NoMeta:         noMeta,
-		SourcePaths:    sourcePaths,
-		Subdivision:    subdivision,
-		Bbox:           bbox,
-		HasBbox:        hasBbox,
-		AutoBbox:       autoBbox,
-		Views:          views,
-		Width:          width,
-		Height:         height,
-		Extent:         extent,
-		Light:          light,
-		Device:         device,
-		Algo:           algo,
-		SimplifyTol:    simplifyTol,
-		HasSimplifyTol: hasSimplifyTol,
-		Coatings:       coatings,
-		Relief:         relief,
-		Time:           timeSec,
-		OptLevel:       optLevel,
-		Standalone:     standalone,
-		Verbose:        verbose,
-		Help:           help,
-		Version:        showVersion,
-		Sources:        sources,
-		IsStdin:        isStdin,
+		Target:              target,
+		OutputPath:          outputStr,
+		MetaPath:            metaStr,
+		NoMeta:              noMeta,
+		SourcePaths:         sourcePaths,
+		Subdivision:         subdivision,
+		Bbox:                bbox,
+		HasBbox:             hasBbox,
+		AutoBbox:            autoBbox,
+		Views:               views,
+		Width:               width,
+		Height:              height,
+		Extent:              extent,
+		Light:               light,
+		Device:              device,
+		Algo:                algo,
+		SimplifyTol:         simplifyTol,
+		HasSimplifyTol:      hasSimplifyTol,
+		RemeshIterations:    remeshIterations,
+		HasRemeshIterations: hasRemeshIterations,
+		CreaseAngle:         creaseAngle,
+		HasCreaseAngle:      hasCreaseAngle,
+		TargetEdgeLength:    targetEdgeLength,
+		HasTargetEdgeLength: hasTargetEdgeLength,
+		RemeshAdaptive:      remeshAdaptive,
+		HasRemeshAdaptive:   hasRemeshAdaptive,
+		Coatings:            coatings,
+		Relief:              relief,
+		Time:                timeSec,
+		OptLevel:            optLevel,
+		Standalone:          standalone,
+		Verbose:             verbose,
+		Help:                help,
+		Version:             showVersion,
+		Sources:             sources,
+		IsStdin:             isStdin,
 	}, nil
 }

@@ -88,7 +88,11 @@ Mesh flags (`-t stl`, `-t 3mf`, `-t glb`):
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--algo` | `simplex` | `simplex` (quality-guarded simplex mesher with crossing-guarded QEM decimation), `mdc-repair` (`mdc` with its folds repaired), `mdc` (manifold dual contouring: flat faces stay flat, sharp edges sharp) or `marching-cubes` |
+| `--algo` | `certified-mdc` | `certified-mdc` (adaptive isotropic certified MDC with crossing-guarded QEM & isotropic remeshing), `simplex` (quality-guarded simplex mesher with crossing-guarded QEM decimation), `mdc-repair` (`mdc` with its folds repaired), `mdc` (manifold dual contouring: flat faces stay flat, sharp edges sharp) or `marching-cubes` |
+| `--remesh-iterations` | `5` | Stage 3 isotropic remeshing iterations for `certified-mdc` (`0` disables Stage 3 for raw Stage 1+2 output) |
+| `--crease-angle` | `30` | sharp crease dihedral angle threshold in degrees for `certified-mdc` remeshing |
+| `--target-edge-length` | `0` (auto) | target edge length in mm for `certified-mdc` remeshing (`0` derives it automatically) |
+| `--remesh-adaptive` | `false` | curvature-adaptive edge sizing for `certified-mdc` remeshing (default: uniform) |
 | `--simplify-tol` | auto | post-meshing QEM decimation tolerance in mm for `simplex` (default: 1% of characteristic cell size; `0` disables decimation for raw output) |
 | `--coatings`, `--relief` | off | mesh each surface moved by its materials' coatings, or by their relief |
 | `--subdivision` | `9` | octree depth: 2^N cells across the box |

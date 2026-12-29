@@ -19,8 +19,16 @@ func TestParseFlags_Defaults(t *testing.T) {
 	assert.Equal(t, "foo.json", cfg.ResolveMetaPath())
 	assert.Equal(t, false, cfg.NoMeta)
 	assert.Equal(t, 9, cfg.Subdivision)
-	assert.Equal(t, "simplex", cfg.Algo)
+	assert.Equal(t, "certified-mdc", cfg.Algo)
 	assert.Equal(t, false, cfg.HasSimplifyTol)
+	assert.Equal(t, 5, cfg.RemeshIterations)
+	assert.Equal(t, false, cfg.HasRemeshIterations)
+	assert.Equal(t, 30.0, cfg.CreaseAngle)
+	assert.Equal(t, false, cfg.HasCreaseAngle)
+	assert.Equal(t, 0.0, cfg.TargetEdgeLength)
+	assert.Equal(t, false, cfg.HasTargetEdgeLength)
+	assert.Equal(t, false, cfg.RemeshAdaptive)
+	assert.Equal(t, false, cfg.HasRemeshAdaptive)
 	assert.Equal(t, 0.0, cfg.Time)
 	assert.Equal(t, 1, cfg.OptLevel)
 	assert.Equal(t, false, cfg.Standalone)
@@ -145,6 +153,39 @@ func TestParseFlags_SimplifyTol(t *testing.T) {
 	_, err = config.ParseFlags([]string{"--simplify-tol", "-0.01", "model.gsl"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid --simplify-tol")
+}
+
+func TestParseFlags_RemeshOptions(t *testing.T) {
+	cfg, err := config.ParseFlags([]string{
+		"--remesh-iterations", "0",
+		"--crease-angle", "45",
+		"--target-edge-length", "1.25",
+		"--remesh-adaptive",
+		"model.gsl",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, true, cfg.HasRemeshIterations)
+	assert.Equal(t, 0, cfg.RemeshIterations)
+	assert.Equal(t, true, cfg.HasCreaseAngle)
+	assert.Equal(t, 45.0, cfg.CreaseAngle)
+	assert.Equal(t, true, cfg.HasTargetEdgeLength)
+	assert.Equal(t, 1.25, cfg.TargetEdgeLength)
+	assert.Equal(t, true, cfg.HasRemeshAdaptive)
+	assert.Equal(t, true, cfg.RemeshAdaptive)
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--remesh-iterations", "-1", "model.gsl"}, "invalid --remesh-iterations"},
+		{[]string{"--crease-angle", "0", "model.gsl"}, "invalid --crease-angle"},
+		{[]string{"--crease-angle", "181", "model.gsl"}, "invalid --crease-angle"},
+		{[]string{"--target-edge-length", "-0.5", "model.gsl"}, "invalid --target-edge-length"},
+	} {
+		_, err := config.ParseFlags(tc.args)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), tc.want)
+	}
 }
 
 func TestParseFlags_InvalidBbox(t *testing.T) {

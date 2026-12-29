@@ -140,44 +140,81 @@ All runs below used identical tapes/fields and exact crossing detection via
 Source: [examples/proof/sliver_rim.gsl](../../examples/proof/sliver_rim.gsl)
 (`bbox 2,14,-13,28,40,13`, depth 6 → `0.406 mm` cubic cell):
 
-| Algorithm | Tris | Non-manif | Collapsed | Crossings | Min Angle | Sharp Rim Quality |
-|---|---:|---:|---:|---:|---:|---|
-| `libfive` DC (`-alg 0`) | 6,260 | 0 | 0 | **0** | 0.23° | Crisp single QEF rim |
-| `libfive` Simplex (`-alg 1`) | 140,764 | 15,161 | 31,736 | **105** | 0.00° | Jagged spikes (`180°` folds) |
-| `libfive` Simplex (unmerged) | 421,284 | 18,888 | 41,403 | **92** | 0.00° | Jagged spikes (`180°` folds) |
-| `libfive` Hybrid (`-alg 2`) | 410,304 | 49,522 | 289,229 | **6** | 0.00° | Rim ticks (`180°` folds) |
-| `fidget` `mdc` | 3,284 | 0 | 0 | **2** | 0.00° | Crisp |
-| `fidget` `mdc-repair` | 3,284 | 0 | 0 | **0** | 0.46° | **0.0085 mm** crease dev |
-| Closed PR #14 `simplex` (raw) | 302,500 | 0 | 0 | **0** | 0.04° | 0.0996 mm (`~12x` rougher) |
-| Closed PR #14 `simplex` (dec) | 2,986 | 0 | 0 | **0** | 0.81° | 0.0996 mm (`~12x` rougher) |
+| Algorithm | Tris | Non-manif | Collapsed | Crossings | Min Angle | Max AR | Runtime | Sharp Rim Quality |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `libfive` DC (`-alg 0`) | 6,260 | 0 | 0 | **0** | 0.23° | — | — | Crisp single QEF rim |
+| `libfive` Simplex (`-alg 1`) | 140,764 | 15,161 | 31,736 | **105** | 0.00° | — | — | Jagged spikes (`180°` folds) |
+| `libfive` Simplex (unmerged) | 421,284 | 18,888 | 41,403 | **92** | 0.00° | — | — | Jagged spikes (`180°` folds) |
+| `libfive` Hybrid (`-alg 2`) | 410,304 | 49,522 | 289,229 | **6** | 0.00° | — | — | Rim ticks (`180°` folds) |
+| `fidget` `mdc` | 3,284 | 0 | 0 | **2** | 0.00° | — | — | Crisp |
+| `fidget` `mdc-repair` | 3,284 | 0 | 0 | **0** | 0.46° | — | — | **0.0085 mm** crease dev |
+| Closed PR #14 `simplex` (raw) | 302,500 | 0 | 0 | **0** | 0.04° | — | — | 0.0996 mm (`~12x` rougher) |
+| Closed PR #14 `simplex` (dec) | 2,986 | 0 | 0 | **0** | 0.81° | — | — | 0.0996 mm (`~12x` rougher) |
+| **`certified-mdc` (Stage 1+2 raw, `--remesh-iterations 0`)** | 25,092 | 0 | 0 | **0** | 0.29° | 341.5 | 0.72s | **0.0021 mm** crease med |
+| **`certified-mdc` (Stage 1+2+3, default)** | 24,430 | 0 | 0 | **0** | **20.10°** | **3.8** | 11.60s | **0.000001 mm** crease med |
+| **`certified-mdc` (Stage 1+2+3, `--remesh-adaptive`)** | 6,188 | 0 | 0 | **0** | **12.18°** | **5.9** | 2.77s | Crisp (`< 0.015 mm`) |
+
+Depth scaling (`go run ./tool/meshreview -bbox 2,14,-13,28,40,13 examples/proof/sliver_rim.gsl`, `0` open/non-manifold/flipped/collapsed/folds/crossings on every row):
+
+| Mode & Depth | Tris | Crossings | Min Angle | Max AR | Runtime |
+|---|---:|---:|---:|---:|---:|
+| `certified-mdc` raw (`--remesh-iterations 0`) d6 / d7 / d8 | 25,092 / 98,880 / 391,960 | **0 / 0 / 0** | 0.29° / 0.03° / 0.01° | 341.5 / 3,484 / 7,607 | 0.72s / 2.24s / 8.70s |
+| `certified-mdc` default (Stage 1+2+3) d6 / d7 / d8 | 24,430 / 96,866 / 384,768 | **0 / 0 / 0** | **20.10° / 12.53° / 14.26°** | **3.8 / 7.1 / 4.6** | 11.60s / 25.09s / 129.94s |
+| `certified-mdc` `--remesh-adaptive` d6 / d7 / d8 | 6,188 / 24,724 / 97,938 | **0 / 0 / 0** | **12.18° / 11.58° / 9.31°** | **5.9 / 7.1 / 6.6** | 2.77s / 7.41s / 32.52s |
 
 ### 3.2 Minimal Repro 2 — Conrod Inner Step-Fillet + Pocket Corner
 
 Source: [examples/proof/inner_fillet_pocket.gsl](../../examples/proof/inner_fillet_pocket.gsl)
 (`bbox 0,-35,-35,70,35,35`, depth 6 → `1.094 mm` cubic cell, matching full `conrod` d7):
 
-| Algorithm | Tris | Non-manif | Collapsed | Crossings | Fillet Max Dih | Pocket Rim Dev (`med / max`) |
-|---|---:|---:|---:|---:|---:|---:|
-| `libfive` DC (`-alg 0`) | 5,444 | 0 | 0 | **0** | **33.1°** | **0.0000 / 0.0000 mm** |
-| `libfive` Simplex (`-alg 1`) | 115,208 | 8,318 | 14,029 | **308** | 180.0° | Pinholes + rim bumps |
-| `fidget` `mdc-repair` | 3,514 | 0 | 0 | **0** | **33.1°** | **0.0000 / 0.0000 mm** |
-| Closed PR #14 `simplex` (dec) | 7,644 | 0 | 0 | **0** | **56.1°** | 0.0229 / 0.0772 mm |
+| Algorithm | Tris | Non-manif | Collapsed | Crossings | Min Angle | Max AR | Runtime | Fillet Max Dih | Pocket Rim Dev (`med`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `libfive` DC (`-alg 0`) | 5,444 | 0 | 0 | **0** | — | — | — | **33.1°** | **0.0000 mm** |
+| `libfive` Simplex (`-alg 1`) | 115,208 | 8,318 | 14,029 | **308** | — | — | — | 180.0° | Pinholes + rim bumps |
+| `fidget` `mdc-repair` | 3,514 | 0 | 0 | **0** | — | — | — | **33.1°** | **0.0000 mm** |
+| Closed PR #14 `simplex` (dec) | 7,644 | 0 | 0 | **0** | — | — | — | **56.1°** | 0.0229 mm |
+| **`certified-mdc` (Stage 1+2 raw, `--remesh-iterations 0`)** | 17,596 | 0 | 0 | **0** | 0.00° | 404,164 | 0.49s | **19.64°** | **0.000004 mm** |
+| **`certified-mdc` (Stage 1+2+3, default)** | 29,850 | 0 | 0 | **0** | **25.58°** | **3.4** | 10.22s | **11.93°** | **0.000000 mm** |
+| **`certified-mdc` (Stage 1+2+3, `--remesh-adaptive`)** | 17,186 | 0 | 0 | **0** | **21.74°** | **3.7** | 4.13s | **18.20°** | **0.000000 mm** |
+
+Depth scaling (`go run ./tool/meshreview -bbox 0,-35,-35,70,35,35 examples/proof/inner_fillet_pocket.gsl`, `0` defects on every row):
+
+| Mode & Depth | Tris | Crossings | Min Angle | Max AR | Runtime |
+|---|---:|---:|---:|---:|---:|
+| `certified-mdc` raw (`--remesh-iterations 0`) d6 / d7 / d8 | 17,596 / 42,788 / 140,358 | **0 / 0 / 0** | 0.00° / 0.27° / 0.06° | 404,164 / 347.9 / 1,504 | 0.49s / 0.94s / 8.94s |
+| `certified-mdc` default (Stage 1+2+3) d6 / d7 / d8 | 29,850 / 32,772 / 131,118 | **0 / 0 / 0** | **25.58° / 27.29° / 14.46°** | **3.4 / 3.3 / 5.4** | 10.22s / 9.86s / 45.60s |
+| `certified-mdc` `--remesh-adaptive` d6 / d7 / d8 | 17,186 / 17,542 / 39,308 | **0 / 0 / 0** | **21.74° / 22.54° / 11.67°** | **3.7 / 4.0 / 5.4** | 4.13s / 4.64s / 19.38s |
 
 ### 3.3 Full Connecting Rod (`examples/mechanical/conrod.gsl`)
 
-| Algorithm & Grid | Body | Tris | Collapsed | Crossings | Min Angle | Max AR |
-|---|---|---:|---:|---:|---:|---:|
-| `fidget` `mdc` d7 | cap / rod | 11,926 / 36,552 | 0 / 0 | **55 / 160** | 0.12° / 0.00° | 734 / 172,668 |
-| `fidget` `mdc-repair` d7 | cap / rod | 11,926 / 36,552 | 0 / 0 | **0 / 2** | 0.12° / 0.29° | 734 / 258 |
-| `fidget` `mdc` d8 | cap / rod | 20,294 / 64,184 | 0 / 0 | **28 / 72** | 0.18° / 0.05° | 458 / 1,575 |
-| `fidget` `mdc-repair` d8 | cap / rod | 20,294 / 64,184 | 0 / 0 | **28 / 0** | 0.18° / 0.05° | 458 / 1,575 |
-| `libfive` DC cubic d7 (`1.45 mm`) | cap / rod | 5,748 / 14,848 | 0 / 0 | **0 / 0** | 0.08° / 0.00° | 1,401 / 8.8e7 |
-| `libfive` DC cubic d8 (`0.73 mm`) | cap / rod | 20,876 / 55,444 | 0 / 0 | **0 / 20** | 0.21° / 0.00° | 300 / 8.8e6 |
-| `libfive` DC tight d6 (`0.44 mm`) | cap / rod | 11,244 / 26,984 | 0 / 2 | **0 / 44** | 0.12° / 0.00° | 805 / `+Inf` |
-| `libfive` DC tight d7 (`0.22 mm`) | cap / rod | 42,020 / 101,012 | 0 / 12 | **24 / 118** | 0.10° / 0.00° | 598 / `+Inf` |
-| `libfive` DC tight d8 (`0.11 mm`) | cap / rod | 161,356 / 392,812 | 0 / 5 | **48 / 378** | 0.07° / 0.00° | 1,160 / 8.3e9 |
-| Closed PR #14 `simplex` d7 | cap / rod | 6,380 / 18,990 | 0 / 0 | **0 / 0** | 0.80° / 1.28° | 73 / 51 |
-| Closed PR #14 `simplex` d8 | cap / rod | 11,960 / 41,048 | 0 / 0 | **0 / 0** | 0.16° / 0.21° | 364 / 273 |
+| Algorithm & Grid | Body | Tris | Collapsed | Crossings | Min Angle | Max AR | Runtime |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `fidget` `mdc` d7 | cap / rod | 11,926 / 36,552 | 0 / 0 | **55 / 160** | 0.12° / 0.00° | 734 / 172,668 | — |
+| `fidget` `mdc-repair` d7 | cap / rod | 11,926 / 36,552 | 0 / 0 | **0 / 2** | 0.12° / 0.29° | 734 / 258 | — |
+| `fidget` `mdc` d8 | cap / rod | 20,294 / 64,184 | 0 / 0 | **28 / 72** | 0.18° / 0.05° | 458 / 1,575 | — |
+| `fidget` `mdc-repair` d8 | cap / rod | 20,294 / 64,184 | 0 / 0 | **28 / 0** | 0.18° / 0.05° | 458 / 1,575 | — |
+| `libfive` DC cubic d7 (`1.45 mm`) | cap / rod | 5,748 / 14,848 | 0 / 0 | **0 / 0** | 0.08° / 0.00° | 1,401 / 8.8e7 | — |
+| `libfive` DC cubic d8 (`0.73 mm`) | cap / rod | 20,876 / 55,444 | 0 / 0 | **0 / 20** | 0.21° / 0.00° | 300 / 8.8e6 | — |
+| `libfive` DC tight d6 (`0.44 mm`) | cap / rod | 11,244 / 26,984 | 0 / 2 | **0 / 44** | 0.12° / 0.00° | 805 / `+Inf` | — |
+| `libfive` DC tight d7 (`0.22 mm`) | cap / rod | 42,020 / 101,012 | 0 / 12 | **24 / 118** | 0.10° / 0.00° | 598 / `+Inf` | — |
+| `libfive` DC tight d8 (`0.11 mm`) | cap / rod | 161,356 / 392,812 | 0 / 5 | **48 / 378** | 0.07° / 0.00° | 1,160 / 8.3e9 | — |
+| Closed PR #14 `simplex` d7 | cap / rod | 6,380 / 18,990 | 0 / 0 | **0 / 0** | 0.80° / 1.28° | 73 / 51 | — |
+| Closed PR #14 `simplex` d8 | cap / rod | 11,960 / 41,048 | 0 / 0 | **0 / 0** | 0.16° / 0.21° | 364 / 273 | — |
+| **`certified-mdc` raw (`--remesh-iterations 0`) d6** | cap / rod | 6,068 / 17,920 | 0 / 0 | **0 / 0** | 0.79° / 1.30° | 110.6 / 79.9 | 1.44s |
+| **`certified-mdc` raw (`--remesh-iterations 0`) d7** | cap / rod | 13,428 / 47,296 | 0 / 0 | **0 / 0** | 0.00° / 0.00° | 50,442 / 4.07e6 | 3.07s |
+| **`certified-mdc` raw (`--remesh-iterations 0`) d8** | cap / rod | 39,228 / 119,564 | 0 / 0 | **0 / 0** | 1.05° / 0.02° | 77.8 / 3,758 | 4.98s |
+| **`certified-mdc` default (Stage 1+2+3) d6** | cap / rod | 9,892 / 26,568 | 0 / 0 | **0 / 0** | **25.77° / 24.00°** | **4.0 / 3.7** | 11.48s |
+| **`certified-mdc` default (Stage 1+2+3) d7** | cap / rod | 20,050 / 72,880 | 0 / 0 | **0 / 0** | **20.90° / 20.09°** | **3.3 / 4.3** | 29.63s |
+| **`certified-mdc` default (Stage 1+2+3) d8** | cap / rod | 33,028 / 129,028 | 0 / 0 | **0 / 0** | **16.73° / 18.32°** | **4.6 / 3.5** | 62.38s |
+| **`certified-mdc` `--remesh-adaptive` d6** | cap / rod | 11,820 / 42,800 | 0 / 0 | **0 / 0** | **20.79° / 21.16°** | **4.2 / 3.8** | 15.02s |
+| **`certified-mdc` `--remesh-adaptive` d7** | cap / rod | 14,862 / 55,722 | 0 / 0 | **0 / 0** | **19.09° / 15.99°** | **4.0 / 4.4** | 25.78s |
+| **`certified-mdc` `--remesh-adaptive` d8** | cap / rod | 16,068 / 64,866 | 0 / 0 | **0 / 0** | **11.61° / 12.76°** | **6.1 / 6.1** | 20.83s |
+
+Note: `Max AR` in this table follows `tool/meshreview`'s strict altitude ratio
+`max_edge / min_altitude` (`2 / sqrt(3) ≈ 1.155` for an equilateral triangle);
+all `certified-mdc` rows have `0` open edges, `0` non-manifold edges, `0`
+flipped edges, `0` collapsed triangles, `0` isolated folds, and `0` exact
+crossings.
 
 **Spatial clustering of `libfive` DC crossings on `conrod.gsl`:**
 100% of `libfive` DC's self-intersections fall into the exact two geometries isolated

@@ -17,8 +17,50 @@ const AlgorithmMDCRepair = "mdc-repair"
 const AlgorithmSimplex = "simplex"
 
 // AlgorithmCertifiedMDC is Adaptive Isotropic 2:1 Balanced Manifold Dual Contouring with
-// Ju & Udeshi (2006) cell-contained crossing guarantee and exact-predicate visibility-kernel pullback.
+// Ju & Udeshi (2006) cell-contained crossing guarantee, exact-predicate visibility-kernel
+// pullback, and Stage 3 crossing-guarded QEM + Botsch & Kobbelt isotropic remeshing.
 const AlgorithmCertifiedMDC = "certified-mdc"
+
+// CertifiedMDCRemeshAuto selects the default Stage 3 remeshing iteration count (5)
+// with Stage 3a planar-quadric QEM pre-pass enabled for AlgorithmCertifiedMDC.
+const CertifiedMDCRemeshAuto = -1
+
+// CertifiedMDCRemeshDisabled disables Stage 3 remeshing for AlgorithmCertifiedMDC,
+// returning the raw Stage 1+2 certified MDC mesh verbatim.
+const CertifiedMDCRemeshDisabled = 0
+
+// DefaultCertifiedMDCRemeshIterations is the default number of Stage 3b isotropic
+// remeshing iterations for AlgorithmCertifiedMDC.
+const DefaultCertifiedMDCRemeshIterations = 5
+
+// DefaultCertifiedMDCCreaseAngleDeg is the default sharp crease dihedral angle
+// threshold in degrees for AlgorithmCertifiedMDC Stage 3 remeshing.
+const DefaultCertifiedMDCCreaseAngleDeg = 30.0
+
+// CertifiedMDCAdaptiveAuto selects the default curvature-adaptive sizing mode for
+// AlgorithmCertifiedMDC Stage 3 remeshing.
+const CertifiedMDCAdaptiveAuto = -1
+
+// STLOptions configures algorithm-specific post-processing for GenerateSTLWithOptions.
+// The zero value selects defaults for every algorithm.
+type STLOptions struct {
+	// SimplifyTol configures QEM decimation tolerance for AlgorithmSimplex:
+	// nil uses SimplexSimplifyAuto, 0 disables decimation, >0 sets max RMS error in mm.
+	SimplifyTol *float64
+	// RemeshIterations configures Stage 3 remeshing for AlgorithmCertifiedMDC:
+	// nil uses CertifiedMDCRemeshAuto (5 passes + QEM), 0 disables Stage 3
+	// (raw Stage 1+2), >0 runs QEM + N isotropic passes.
+	RemeshIterations *int
+	// CreaseAngleDeg sets the sharp crease dihedral threshold in degrees for
+	// AlgorithmCertifiedMDC Stage 3 remeshing (<= 0 uses DefaultCertifiedMDCCreaseAngleDeg).
+	CreaseAngleDeg float64
+	// TargetEdgeLength sets the target edge length in world units (mm) for
+	// AlgorithmCertifiedMDC Stage 3 remeshing (<= 0 derives it automatically).
+	TargetEdgeLength float64
+	// RemeshAdaptive overrides curvature-adaptive edge sizing for
+	// AlgorithmCertifiedMDC Stage 3 remeshing (nil uses the default).
+	RemeshAdaptive *bool
+}
 
 // SimplexSimplifyAuto selects the default cell-scaled QEM decimation tolerance
 // (1% of the characteristic octree cell size) for AlgorithmSimplex.
@@ -53,10 +95,8 @@ func PadBbox(bbox [6]float32, subdivisionLevel, cells int) [6]float32 {
 }
 
 // GenerateSTL meshes the union of treeIndices into binary STL bytes using
-// "marching-cubes", Manifold Dual Contouring ("mdc"), MDC with its folds
-// repaired against the union's field (AlgorithmMDCRepair), or the
-// Quality-Guarded Simplex Mesher (AlgorithmSimplex) with automatic cell-scaled
-// QEM post-decimation.
+// AlgorithmCertifiedMDC, AlgorithmSimplex, AlgorithmMDCRepair, "mdc", or
+// "marching-cubes" with default post-processing options.
 // It assumes the caller holds fidget.Lock().
 func GenerateSTL(
 	treeIndices []TreeIndex,
@@ -65,7 +105,7 @@ func GenerateSTL(
 	algorithm string,
 	progressFn func(completed, total uint32, status string),
 ) ([]byte, error) {
-	return GenerateSTLWithSimplify(treeIndices, subdivisionLevel, bbox, algorithm, SimplexSimplifyAuto, progressFn)
+	return GenerateSTLWithOptions(treeIndices, subdivisionLevel, bbox, algorithm, STLOptions{}, progressFn)
 }
 
 // GenerateSTLWithSimplify is like GenerateSTL, additionally passing simplifyTol
@@ -78,6 +118,21 @@ func GenerateSTLWithSimplify(
 	bbox [6]float32,
 	algorithm string,
 	simplifyTol float64,
+	progressFn func(completed, total uint32, status string),
+) ([]byte, error) {
+	return GenerateSTLWithOptions(treeIndices, subdivisionLevel, bbox, algorithm, STLOptions{
+		SimplifyTol: &simplifyTol,
+	}, progressFn)
+}
+
+// GenerateSTLWithOptions is like GenerateSTL, passing algorithm-specific
+// post-processing options via opts.
+func GenerateSTLWithOptions(
+	treeIndices []TreeIndex,
+	subdivisionLevel int,
+	bbox [6]float32,
+	algorithm string,
+	opts STLOptions,
 	progressFn func(completed, total uint32, status string),
 ) ([]byte, error) {
 	if len(treeIndices) == 0 {
@@ -106,6 +161,10 @@ func GenerateSTLWithSimplify(
 			return nil, fmt.Errorf("marching cubes failed to generate stl: %v", err)
 		}
 	case AlgorithmSimplex:
+		simplifyTol := SimplexSimplifyAuto
+		if opts.SimplifyTol != nil {
+			simplifyTol = *opts.SimplifyTol
+		}
 		phaseNames := map[uint32]string{
 			1: "Building simplex grid",
 			2: "Extracting simplex mesh",
@@ -140,9 +199,25 @@ func GenerateSTLWithSimplify(
 			return nil, fmt.Errorf("simplex mesher failed to generate stl: %v", err)
 		}
 	case AlgorithmCertifiedMDC:
+		remeshIters := CertifiedMDCRemeshAuto
+		if opts.RemeshIterations != nil {
+			remeshIters = *opts.RemeshIterations
+		}
+		adaptive := CertifiedMDCAdaptiveAuto
+		if opts.RemeshAdaptive != nil {
+			if *opts.RemeshAdaptive {
+				adaptive = 1
+			} else {
+				adaptive = 0
+			}
+		}
+		phase2Name := "Remeshing surface"
+		if remeshIters == CertifiedMDCRemeshDisabled {
+			phase2Name = "Certifying mesh"
+		}
 		phaseNames := map[uint32]string{
 			1: "Building certified-mdc octree",
-			2: "Certifying mesh",
+			2: phase2Name,
 			3: "Writing STL",
 		}
 		phaseStart := gotime.Now()
@@ -169,7 +244,11 @@ func GenerateSTLWithSimplify(
 				}
 			}
 		}
-		stlBytes, err = MeshStlCertifiedMDC(canvasIndex, subdivisionLevel, bbox, certifiedFn)
+		stlBytes, err = MeshStlCertifiedMDCWithRemesh(
+			canvasIndex, subdivisionLevel, bbox,
+			remeshIters, opts.CreaseAngleDeg, opts.TargetEdgeLength, adaptive,
+			certifiedFn,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("certified-mdc mesher failed to generate stl: %v", err)
 		}

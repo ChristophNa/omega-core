@@ -25,6 +25,10 @@ use fidget_mesh::{
     certified_mdc::{
         mesh_certified_mdc, CertifiedMdcSettings, MAX_CERTIFIED_MDC_DEPTH,
     },
+    remesh::{
+        remesh_mesh, RemeshSettings, DEFAULT_CREASE_ANGLE_DEG,
+        DEFAULT_REMESH_ITERATIONS,
+    },
     simplex::{
         decimate_mesh, DecimateSettings, SimplexGrid, SimplexSettings,
         DEFAULT_DECIMATE_TOLERANCE_FRAC, MAX_SIMPLEX_DEPTH,
@@ -752,7 +756,8 @@ fn canvas_mesh_stl_simplex_inner(
 }
 
 /// Generate an STL mesh using Adaptive Isotropic Manifold Dual Contouring with
-/// the Ju & Udeshi (2006) cell-contained crossing guarantee (`certified-mdc`).
+/// the Ju & Udeshi (2006) cell-contained crossing guarantee and default Stage 3
+/// crossing-guarded QEM + Botsch & Kobbelt isotropic remeshing (`certified-mdc`).
 ///
 /// `depth` controls the base octree depth (`0..=MAX_CERTIFIED_MDC_DEPTH`).
 /// `bbox` is the world-space meshing region as 6 floats:
@@ -771,12 +776,65 @@ pub extern "C" fn canvas_mesh_stl_certified_mdc(
     bbox_max_z: f32,
     progress_cb: ProgressCallback,
 ) -> RenderResult {
+    canvas_mesh_stl_certified_mdc_with_remesh(
+        canvas_index,
+        depth,
+        bbox_min_x,
+        bbox_min_y,
+        bbox_min_z,
+        bbox_max_x,
+        bbox_max_y,
+        bbox_max_z,
+        -1,
+        0.0,
+        0.0,
+        -1,
+        progress_cb,
+    )
+}
+
+/// Like [`canvas_mesh_stl_certified_mdc`], with explicit Stage 3 remeshing
+/// controls:
+/// - `remesh_iterations`: `< 0` selects the default (`DEFAULT_REMESH_ITERATIONS`
+///   = 5) with Stage 3a QEM pre-pass enabled; `0` disables Stage 3 completely
+///   to return the raw Stage 1+2 certified MDC mesh verbatim; `> 0` runs
+///   Stage 3a QEM pre-pass + `remesh_iterations` passes of Stage 3b isotropic
+///   remeshing.
+/// - `crease_angle_deg`: sharp crease dihedral angle threshold in degrees.
+///   `<= 0.0` selects `DEFAULT_CREASE_ANGLE_DEG` (`30.0`); values `> 180.0`,
+///   `NaN`, or `Inf` return error `-20`.
+/// - `target_edge_length`: target edge length `L` in world units (mm).
+///   `<= 0.0` derives `L` automatically from the Stage 1+2 mesh; `NaN` or
+///   `Inf` return error `-20`.
+/// - `adaptive`: `<= 0` selects the default uniform target edge length `L`
+///   (matching `RemeshSettings::default()`); `> 0` enables curvature-adaptive
+///   sizing `L(x) ∈ [L_min, L_max]`.
+#[no_mangle]
+pub extern "C" fn canvas_mesh_stl_certified_mdc_with_remesh(
+    canvas_index: u64,
+    depth: c_int,
+    bbox_min_x: f32,
+    bbox_min_y: f32,
+    bbox_min_z: f32,
+    bbox_max_x: f32,
+    bbox_max_y: f32,
+    bbox_max_z: f32,
+    remesh_iterations: c_int,
+    crease_angle_deg: f64,
+    target_edge_length: f64,
+    adaptive: c_int,
+    progress_cb: ProgressCallback,
+) -> RenderResult {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         canvas_mesh_stl_certified_mdc_inner(
             canvas_index,
             depth,
             [bbox_min_x, bbox_min_y, bbox_min_z],
             [bbox_max_x, bbox_max_y, bbox_max_z],
+            remesh_iterations,
+            crease_angle_deg,
+            target_edge_length,
+            adaptive,
             progress_cb,
         )
     })) {
@@ -790,9 +848,19 @@ fn canvas_mesh_stl_certified_mdc_inner(
     depth: c_int,
     bbox_min: [f32; 3],
     bbox_max: [f32; 3],
+    remesh_iterations: c_int,
+    crease_angle_deg: f64,
+    target_edge_length: f64,
+    adaptive: c_int,
     progress_cb: ProgressCallback,
 ) -> RenderResult {
     if depth < 0 || depth > MAX_CERTIFIED_MDC_DEPTH as c_int {
+        return build_render_error(-20);
+    }
+    if !crease_angle_deg.is_finite() || crease_angle_deg > 180.0 {
+        return build_render_error(-20);
+    }
+    if !target_edge_length.is_finite() {
         return build_render_error(-20);
     }
 
@@ -821,7 +889,7 @@ fn canvas_mesh_stl_certified_mdc_inner(
     let world_to_model = world_to_model_from_bbox(bbox_min, bbox_max);
 
     // Phase signals: 1 = building adaptive octree & certifying crossings,
-    // 3 = writing STL, 4 = done.
+    // 2 = Stage 3 remeshing (if enabled), 3 = writing STL, 4 = done.
     progress_cb(1, 0);
 
     let grid_progress: fidget_mesh::ProgressSink = std::sync::Arc::new(
@@ -839,6 +907,28 @@ fn canvas_mesh_stl_certified_mdc_inner(
         ..Default::default()
     };
 
+    let run_remesh = remesh_iterations != 0;
+    let remesh_settings = RemeshSettings {
+        qem_prepass: run_remesh,
+        remesh_iterations: if remesh_iterations < 0 {
+            DEFAULT_REMESH_ITERATIONS
+        } else {
+            remesh_iterations as usize
+        },
+        target_edge_length: if target_edge_length > 0.0 {
+            target_edge_length
+        } else {
+            0.0
+        },
+        adaptive: adaptive > 0,
+        crease_angle_deg: if crease_angle_deg > 0.0 {
+            crease_angle_deg
+        } else {
+            DEFAULT_CREASE_ANGLE_DEG
+        },
+        ..Default::default()
+    };
+
     let use_vm = ctx.contains_mesh_oracle(node);
     let build_err_code = if shape_vars.is_empty() { -23 } else { -24 };
     let mesh = if use_vm {
@@ -850,9 +940,18 @@ fn canvas_mesh_stl_certified_mdc_inner(
             Ok(b) => b,
             Err(_) => return build_render_error(build_err_code),
         };
-        match mesh_certified_mdc(&bound, &settings) {
+        let raw = match mesh_certified_mdc(&bound, &settings) {
             Some(m) => m,
             None => return build_render_error(build_err_code),
+        };
+        progress_cb(2, 0);
+        if run_remesh {
+            match remesh_mesh(&raw, &bound, &remesh_settings) {
+                Some(m) => m,
+                None => return build_render_error(build_err_code),
+            }
+        } else {
+            raw
         }
     } else {
         let shape = match fidget::jit::JitShape::new(ctx, node) {
@@ -863,13 +962,21 @@ fn canvas_mesh_stl_certified_mdc_inner(
             Ok(b) => b,
             Err(_) => return build_render_error(build_err_code),
         };
-        match mesh_certified_mdc(&bound, &settings) {
+        let raw = match mesh_certified_mdc(&bound, &settings) {
             Some(m) => m,
             None => return build_render_error(build_err_code),
+        };
+        progress_cb(2, 0);
+        if run_remesh {
+            match remesh_mesh(&raw, &bound, &remesh_settings) {
+                Some(m) => m,
+                None => return build_render_error(build_err_code),
+            }
+        } else {
+            raw
         }
     };
 
-    progress_cb(2, 0);
     progress_cb(3, 0);
     let mut stl_bytes: Vec<u8> = Vec::new();
     if mesh.write_stl(&mut stl_bytes).is_err() {
@@ -2362,5 +2469,67 @@ mod tests {
         );
         assert_eq!(bad_canvas.code, -20);
         render_result_free(bad_canvas);
+    }
+
+    #[test]
+    fn ffi_canvas_mesh_stl_certified_mdc_with_remesh_controls_stage3() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear();
+        let x = new_x();
+        let y = new_y();
+        let z = new_z();
+        let half = new_const(5.0);
+        let cube = tree_sub(tree_max(tree_max(tree_abs(x), tree_abs(y)), tree_abs(z)), half);
+        let canvas_index = build_canvas(cube);
+
+        // Stage 3 disabled (remesh_iterations == 0) returns raw Stage 1+2 cube mesh.
+        let raw = canvas_mesh_stl_certified_mdc_with_remesh(
+            canvas_index, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, 0, 30.0, 0.0, -1, noop_progress,
+        );
+        assert_eq!(raw.code, 0);
+        let raw_bytes = unsafe { std::slice::from_raw_parts(raw.data, raw.len) };
+        let raw_tris = u32::from_le_bytes(raw_bytes[80..84].try_into().unwrap());
+        render_result_free(raw);
+
+        // Default Stage 3 uniform remeshing produces a valid, distinct isotropic mesh.
+        let rem = canvas_mesh_stl_certified_mdc_with_remesh(
+            canvas_index, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, -1, 0.0, 0.0, -1, noop_progress,
+        );
+        assert_eq!(rem.code, 0);
+        let rem_bytes = unsafe { std::slice::from_raw_parts(rem.data, rem.len) };
+        let rem_tris = u32::from_le_bytes(rem_bytes[80..84].try_into().unwrap());
+        render_result_free(rem);
+
+        assert!(
+            rem_tris > 0 && rem_tris != raw_tris,
+            "expected Stage 3 uniform remeshing to transform mesh: raw={raw_tris}, rem={rem_tris}"
+        );
+
+        // Curvature-adaptive Stage 3 coarsens redundant flat cube faces.
+        let adapt = canvas_mesh_stl_certified_mdc_with_remesh(
+            canvas_index, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, 5, 30.0, 0.0, 1, noop_progress,
+        );
+        assert_eq!(adapt.code, 0);
+        let adapt_bytes = unsafe { std::slice::from_raw_parts(adapt.data, adapt.len) };
+        let adapt_tris = u32::from_le_bytes(adapt_bytes[80..84].try_into().unwrap());
+        render_result_free(adapt);
+
+        assert!(
+            adapt_tris > 0 && adapt_tris < raw_tris,
+            "expected adaptive Stage 3 remeshing to coarsen flat cube faces: raw={raw_tris}, adapt={adapt_tris}"
+        );
+
+        // Invalid remesh arguments return error -20.
+        let bad_crease = canvas_mesh_stl_certified_mdc_with_remesh(
+            canvas_index, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, 3, 200.0, 0.0, -1, noop_progress,
+        );
+        assert_eq!(bad_crease.code, -20);
+        render_result_free(bad_crease);
+
+        let nan_edge = canvas_mesh_stl_certified_mdc_with_remesh(
+            canvas_index, 4, -8.0, -8.0, -8.0, 8.0, 8.0, 8.0, 3, 30.0, f64::NAN, -1, noop_progress,
+        );
+        assert_eq!(nan_edge.code, -20);
+        render_result_free(nan_edge);
     }
 }
