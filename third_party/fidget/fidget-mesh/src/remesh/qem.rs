@@ -649,6 +649,7 @@ pub(crate) fn run_qem_prepass<F: Function + RenderHints + Clone>(
             let check_v = mode != 1;
             let mut geom_ok = true;
             let mut min_q_after = 1.0f64;
+            let mut min_rot_cos = 1.0f64;
 
             let mut validate_list = |list: &[(u32, [f64; 3])]| -> bool {
                 for &(ti, n_old) in list {
@@ -679,12 +680,14 @@ pub(crate) fn run_qem_prepass<F: Function + RenderHints + Clone>(
                     else {
                         return false;
                     };
-                    if dot3(n_old, n_new) < settings.min_normal_cos {
+                    let rot_cos = dot3(n_old, n_new);
+                    min_rot_cos = min_rot_cos.min(rot_cos);
+                    if rot_cos < settings.min_normal_cos {
                         // For sub-tolerance micro-sliver collapses (e.g. Stage 2
                         // bevel facets snapping onto a sharp CAD face), allow
                         // larger rotation if the triangle stays non-inverted and
                         // aligns cleanly with the analytical SDF normal.
-                        let micro_ok = if is_micro && dot3(n_old, n_new) > 0.1 {
+                        let micro_ok = if is_micro && rot_cos > 0.1 {
                             let c64 = scale3(
                                 add3(
                                     add3(to_f64_point(na), to_f64_point(nb)),
@@ -739,6 +742,13 @@ pub(crate) fn run_qem_prepass<F: Function + RenderHints + Clone>(
                 Some((v, u)),
                 &[],
             ) {
+                continue;
+            }
+
+            // Guard against SDF-normal-inverted triangles across sharp or thin
+            // features (always verify before committing any QEM collapse).
+            let _ = min_rot_cos;
+            if !state.check_candidates_sdf_aligned(oracle, &cand_with_n, 1e-3) {
                 continue;
             }
 

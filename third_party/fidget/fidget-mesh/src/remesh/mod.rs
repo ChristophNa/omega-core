@@ -37,6 +37,7 @@
 //!   Geometry, 18(3):305–363, 1997.
 
 mod field;
+mod heal;
 mod isotropic;
 mod mesh_state;
 mod qem;
@@ -227,6 +228,19 @@ pub fn remesh_mesh_with_stats<F: Function + RenderHints + Clone>(
     } else {
         median_l
     };
+
+    // Pre-pass: heal residual off-plane bevel notches, chamfered 3-plane
+    // corners, and acute knife-edge sawtooths before locking creases and
+    // running QEM / isotropic remeshing.
+    let _healed = heal::heal_sharp_features(
+        &mut state,
+        &mut oracle,
+        settings,
+        target_l,
+        6,
+        true,
+    )?;
+
     let l_min = if settings.min_edge_length > 0.0 {
         settings.min_edge_length
     } else {
@@ -275,6 +289,22 @@ pub fn remesh_mesh_with_stats<F: Function + RenderHints + Clone>(
 
     if settings.cancel.is_cancelled() {
         return None;
+    }
+
+    // Post-QEM healing pass: once QEM has coarsened dense Stage 2 split-cell
+    // bands along acute knife-edges down to 1-2 rings, a lightweight healing
+    // sweep snaps any residual off-plane bevel triangles onto the exact
+    // 2-plane/3-plane intersections before Stage 3b isotropic remeshing.
+    // Creases are only re-detected when healing actually edited the mesh.
+    if qem_collapses > 0 && settings.remesh_iterations > 0 {
+        let _post_healed = heal::heal_sharp_features(
+            &mut state,
+            &mut oracle,
+            settings,
+            target_l,
+            4,
+            true,
+        )?;
     }
 
     // Stage 3b: Botsch & Kobbelt 4-op isotropic remeshing.

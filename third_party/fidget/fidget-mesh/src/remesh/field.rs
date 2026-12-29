@@ -279,8 +279,13 @@ impl<'a, F: Function + RenderHints + Clone> ImplicitOracle<'a, F> {
         if !(max_dist > 0.0) || !(probe_scale > 0.0) {
             return None;
         }
-        // Require linearly independent face normals (~> 8.6 deg).
-        if norm3(cross3(n_a, n_b)) < 0.15 {
+        // Require linearly independent face normals: allow acute knife-edges
+        // down to ~1.7 deg (dot < 0, ||n_a x n_b|| >= 0.03) while keeping a
+        // conservative ~8.6 deg floor for shallow same-side creases.
+        let cross_ab = norm3(cross3(n_a, n_b));
+        let is_acute = dot3(n_a, n_b) < 0.0;
+        let min_cross = if is_acute { 0.03 } else { 0.15 };
+        if cross_ab < min_cross {
             return None;
         }
 
@@ -324,8 +329,12 @@ impl<'a, F: Function + RenderHints + Clone> ImplicitOracle<'a, F> {
                     continue;
                 }
                 let g12 = dot3(ua, ub);
-                let det = 1.0 - g12 * g12;
-                if !(det > 0.02) {
+                // Compute det = ||ua x ub||^2 directly to avoid catastrophic
+                // cancellation in `1 - g12^2` on acute 5-10 deg knife-edges.
+                let cu = cross3(ua, ub);
+                let det = dot3(cu, cu);
+                let min_det = if g12 < 0.0 { 9e-4 } else { 0.02 };
+                if !(det > min_det) {
                     continue;
                 }
                 let gn_a = norm3(ga);
@@ -360,6 +369,190 @@ impl<'a, F: Function + RenderHints + Clone> ImplicitOracle<'a, F> {
         }
 
         if any_step && dist3(cur, p) <= max_dist {
+            Some(cur)
+        } else {
+            None
+        }
+    }
+
+    /// Projects `p` onto the exact 2-plane sharp crease formed by two CAD faces
+    /// identified by on-surface anchor points `(pa, n_a, s_a)` and `(pb, n_b, s_b)`.
+    ///
+    /// Unlike [`project_to_crease`], Step 0 evaluates `(f, ∇f)` directly at the
+    /// two known on-surface face anchors `pa` and `pb` to solve the exact
+    /// closest point on the two tangent planes' intersection line before
+    /// refining with off-crease probes. This handles acute 5–10° knife-edges
+    /// cleanly even when `p` starts strictly on one side of the medial plane.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn project_to_crease_from_anchors(
+        &mut self,
+        p: [f64; 3],
+        n_a: [f64; 3],
+        pa: [f64; 3],
+        s_a: [f64; 3],
+        n_b: [f64; 3],
+        pb: [f64; 3],
+        s_b: [f64; 3],
+        probe_scale: f64,
+        max_dist: f64,
+    ) -> Option<[f64; 3]> {
+        if !(max_dist > 0.0) || !(probe_scale > 0.0) {
+            return None;
+        }
+        let (fa, ga) = self.eval_grad(pa)?;
+        let (fb, gb) = self.eval_grad(pb)?;
+        let gn_a = norm3(ga);
+        let gn_b = norm3(gb);
+        if !(gn_a > 1e-9 && gn_b > 1e-9) {
+            return None;
+        }
+        let ua = scale3(ga, 1.0 / gn_a);
+        let ub = scale3(gb, 1.0 / gn_b);
+        if dot3(ua, n_a) < 0.6 || dot3(ub, n_b) < 0.6 {
+            return None;
+        }
+        let g12 = dot3(ua, ub);
+        let cu = cross3(ua, ub);
+        let det = dot3(cu, cu);
+        let min_det = if g12 < 0.0 { 9e-4 } else { 0.02 };
+        if !(det > min_det) {
+            return None;
+        }
+        // Solve closest point `p + dp` to `p` satisfying both exact tangent
+        // planes:
+        //   ua . (p + dp - pa) = -fa / |ga|  =>  ua . dp = -fa/|ga| + ua.(pa - p)
+        //   ub . (p + dp - pb) = -fb / |gb|  =>  ub . dp = -fb/|gb| + ub.(pb - p)
+        let ra = -(fa / gn_a) + dot3(ua, sub3(pa, p));
+        let rb = -(fb / gn_b) + dot3(ub, sub3(pb, p));
+        let alpha = (ra - g12 * rb) / det;
+        let beta = (rb - g12 * ra) / det;
+        let dp = add3(scale3(ua, alpha), scale3(ub, beta));
+        if !dp[0].is_finite() || !dp[1].is_finite() || !dp[2].is_finite() {
+            return None;
+        }
+        let p0 = add3(p, dp);
+        if dist3(p0, p) > max_dist {
+            return None;
+        }
+        // Refine curved creases with local 2-plane Newton starting at `p0`,
+        // keeping `p0` directly if it already sits tightly on `f = 0`.
+        let rem_dist = (max_dist - dist3(p0, p)).max(0.05 * probe_scale);
+        let best = self
+            .project_to_crease(p0, ua, s_a, ub, s_b, probe_scale, rem_dist)
+            .filter(|&q| dist3(q, p) <= max_dist)
+            .unwrap_or(p0);
+        let sd = self.surf_dist(best)?;
+        if sd <= (0.005 * probe_scale).max(1e-4) && dist3(best, p) <= max_dist {
+            Some(best)
+        } else {
+            None
+        }
+    }
+
+    /// Projects a point `p` onto the exact 3-plane intersection of three
+    /// linearly independent CAD faces meeting at a sharp corner.
+    ///
+    /// - `planes`: `[(n_k, p_k, s_k); 3]` where `n_k` is the expected outward
+    ///   unit normal of face `k`, `p_k` is an anchor point on face `k`, and
+    ///   `s_k` is a unit in-face direction pointing away from the corner into
+    ///   face `k`.
+    pub(crate) fn project_to_corner(
+        &mut self,
+        p: [f64; 3],
+        planes: [([f64; 3], [f64; 3], [f64; 3]); 3],
+        probe_scale: f64,
+        max_dist: f64,
+    ) -> Option<[f64; 3]> {
+        if !(max_dist > 0.0) || !(probe_scale > 0.0) {
+            return None;
+        }
+        // Step 0: Direct linear 3-plane intersection from the 3 face anchors.
+        let solve3 = |ns: [[f64; 3]; 3], rhs: [f64; 3]| -> Option<[f64; 3]> {
+            let c12 = cross3(ns[1], ns[2]);
+            let det = dot3(ns[0], c12);
+            if det.abs() < 0.02 || !det.is_finite() {
+                return None;
+            }
+            let c20 = cross3(ns[2], ns[0]);
+            let c01 = cross3(ns[0], ns[1]);
+            let inv = 1.0 / det;
+            let x = [
+                (rhs[0] * c12[0] + rhs[1] * c20[0] + rhs[2] * c01[0]) * inv,
+                (rhs[0] * c12[1] + rhs[1] * c20[1] + rhs[2] * c01[1]) * inv,
+                (rhs[0] * c12[2] + rhs[1] * c20[2] + rhs[2] * c01[2]) * inv,
+            ];
+            if x[0].is_finite() && x[1].is_finite() && x[2].is_finite() {
+                Some(x)
+            } else {
+                None
+            }
+        };
+
+        let ns0 = [planes[0].0, planes[1].0, planes[2].0];
+        let rhs0 = [
+            dot3(planes[0].0, planes[0].1),
+            dot3(planes[1].0, planes[1].1),
+            dot3(planes[2].0, planes[2].1),
+        ];
+        let mut cur = solve3(ns0, rhs0)?;
+        if dist3(cur, p) > max_dist {
+            return None;
+        }
+
+        // Refine with up to 3 damped 3-plane analytical Newton steps using
+        // small off-corner probes into each of the 3 faces.
+        let coord_scale = cur[0]
+            .abs()
+            .max(cur[1].abs())
+            .max(cur[2].abs())
+            .max(probe_scale);
+        let min_probe = (1e-4 * probe_scale).max(2e-6 * coord_scale);
+        let conv_tol = (1e-5 * probe_scale).max(1e-6 * coord_scale);
+
+        for &frac in &[0.08_f64, 0.03, 0.01] {
+            let d = (frac * probe_scale).max(min_probe);
+            let mut us = [[0.0; 3]; 3];
+            let mut rhs = [0.0; 3];
+            let mut ok = true;
+            for k in 0..3 {
+                let qk = add3(cur, scale3(planes[k].2, d));
+                let Some((fk, gk)) = self.eval_grad(qk) else {
+                    ok = false;
+                    break;
+                };
+                let gn = norm3(gk);
+                if !(gn > 1e-9) {
+                    ok = false;
+                    break;
+                }
+                let uk = scale3(gk, 1.0 / gn);
+                if dot3(uk, planes[k].0) < 0.7 {
+                    ok = false;
+                    break;
+                }
+                us[k] = uk;
+                rhs[k] = -(fk / gn) + d * dot3(uk, planes[k].2);
+            }
+            if !ok {
+                break;
+            }
+            let Some(dp) = solve3(us, rhs) else {
+                break;
+            };
+            let cand = add3(cur, dp);
+            if dist3(cand, p) > max_dist {
+                break;
+            }
+            cur = cand;
+            if norm3(dp) <= conv_tol {
+                break;
+            }
+        }
+
+        // Final analytical surface verification: the corner must sit tightly on
+        // f(x) = 0.
+        let sd = self.surf_dist(cur)?;
+        if sd <= (0.01 * probe_scale).max(1e-4) && dist3(cur, p) <= max_dist {
             Some(cur)
         } else {
             None

@@ -134,6 +134,93 @@ fn update_sizing_field<F: Function + RenderHints + Clone>(
         for v in 0..nv {
             state.vert_target_len[v] = target_l;
         }
+        // Even in uniform sizing mode, locally grade around short pinned
+        // Corner/Boundary spans (`len < 0.45 * target_l`) so triangles
+        // bordering an immovable short feature edge are not stretched to
+        // `target_l` into < 15° needles.
+        let mut features: Option<Vec<VertFeature>> = None;
+        let mut any_capped = false;
+        let short_thresh = 0.45 * target_l;
+        for (ti, t) in state.tris.iter().enumerate() {
+            if !state.tri_alive[ti] {
+                continue;
+            }
+            for k in 0..3 {
+                let a = t[k] as usize;
+                let b = t[(k + 1) % 3] as usize;
+                if a >= b {
+                    continue;
+                }
+                let len = dist3(
+                    to_f64_point(state.verts[a]),
+                    to_f64_point(state.verts[b]),
+                );
+                if len >= short_thresh {
+                    continue;
+                }
+                let feats = features.get_or_insert_with(|| {
+                    (0..nv)
+                        .map(|vi| {
+                            if state.vert_alive[vi] {
+                                state.classify_vertex(vi as u32).0
+                            } else {
+                                VertFeature::Interior
+                            }
+                        })
+                        .collect()
+                });
+                if matches!(feats[a], VertFeature::Corner | VertFeature::Boundary)
+                    && matches!(
+                        feats[b],
+                        VertFeature::Corner | VertFeature::Boundary
+                    )
+                {
+                    let cap = (1.5 * len).clamp(l_min, target_l);
+                    if cap < state.vert_target_len[a] {
+                        state.vert_target_len[a] = cap;
+                        any_capped = true;
+                    }
+                    if cap < state.vert_target_len[b] {
+                        state.vert_target_len[b] = cap;
+                        any_capped = true;
+                    }
+                }
+            }
+        }
+        if any_capped {
+            let grad_slope = 0.45_f64;
+            for _ in 0..3 {
+                for (ti, t) in state.tris.iter().enumerate() {
+                    if !state.tri_alive[ti] {
+                        continue;
+                    }
+                    for k in 0..3 {
+                        let a = t[k] as usize;
+                        let b = t[(k + 1) % 3] as usize;
+                        if a >= b {
+                            continue;
+                        }
+                        let la = state.vert_target_len[a];
+                        let lb = state.vert_target_len[b];
+                        if la == lb {
+                            continue;
+                        }
+                        let len = dist3(
+                            to_f64_point(state.verts[a]),
+                            to_f64_point(state.verts[b]),
+                        );
+                        let cap_b = la + grad_slope * len;
+                        if cap_b < lb {
+                            state.vert_target_len[b] = cap_b;
+                        }
+                        let cap_a = lb + grad_slope * len;
+                        if cap_a < la {
+                            state.vert_target_len[a] = cap_a;
+                        }
+                    }
+                }
+            }
+        }
         return;
     }
 
@@ -239,6 +326,41 @@ fn update_sizing_field<F: Function + RenderHints + Clone>(
             l_max
         };
         state.vert_target_len[vi] = raw_l;
+    }
+
+    // Feature-proximity sizing: when two pinned Corner/Boundary vertices are
+    // separated by a short fixed edge, cap their local target length so
+    // Lipschitz grading smoothly refines adjacent triangles instead of forcing
+    // a high-aspect triangle against the short fixed feature span.
+    for (ti, t) in state.tris.iter().enumerate() {
+        if !state.tri_alive[ti] {
+            continue;
+        }
+        for k in 0..3 {
+            let a = t[k] as usize;
+            let b = t[(k + 1) % 3] as usize;
+            if a >= b {
+                continue;
+            }
+            if matches!(features[a], VertFeature::Corner | VertFeature::Boundary)
+                && matches!(
+                    features[b],
+                    VertFeature::Corner | VertFeature::Boundary
+                )
+            {
+                let len = dist3(
+                    to_f64_point(state.verts[a]),
+                    to_f64_point(state.verts[b]),
+                );
+                let cap = (1.5 * len).clamp(l_min, l_max);
+                if cap < state.vert_target_len[a] {
+                    state.vert_target_len[a] = cap;
+                }
+                if cap < state.vert_target_len[b] {
+                    state.vert_target_len[b] = cap;
+                }
+            }
+        }
     }
 
     // Lipschitz grading relaxation: L(v) <= L(u) + g * ||p_v - p_u|| ensures
@@ -361,15 +483,21 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
         let projected = if is_crease {
             crease_edge_planes(state, u, v, t0, t1).and_then(
                 |(n_a, s_a, n_b, s_b)| {
-                    oracle.project_to_crease(
-                        m0,
-                        n_a,
-                        s_a,
-                        n_b,
-                        s_b,
-                        len,
-                        max_surf_dist,
-                    )
+                    let d_ab = dot3(n_a, n_b);
+                    let reach = if d_ab < -0.5 {
+                        let sin_half = ((1.0 + d_ab).max(0.0) * 0.5).sqrt().max(0.03);
+                        (max_surf_dist / sin_half).min(1.5 * len).max(max_surf_dist)
+                    } else {
+                        max_surf_dist
+                    };
+                    oracle
+                        .project_to_crease(m0, n_a, s_a, n_b, s_b, len, reach)
+                        .filter(|&q| {
+                            d_ab >= -0.5
+                                || oracle
+                                    .surf_dist(q)
+                                    .is_some_and(|sd| sd <= max_surf_dist)
+                        })
                 },
             )
         } else {
@@ -436,6 +564,9 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
                     extra_creases,
                 )
             {
+                continue;
+            }
+            if !state.check_candidates_sdf_aligned(oracle, &cands_n, 1e-3) {
                 continue;
             }
             if !state.check_candidates_crossing_free(
@@ -820,6 +951,7 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
             let check_v = mode != 1;
             let mut geom_ok = true;
             let mut min_ang_after = std::f64::consts::PI;
+            let mut min_rot_cos = 1.0f64;
 
             let mut validate_list = |list: &[(u32, [f64; 3])]| -> bool {
                 for &(ti, n_old) in list {
@@ -850,8 +982,10 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
                     else {
                         return false;
                     };
-                    if dot3(n_old, n_new) < settings.min_normal_cos {
-                        let micro_ok = if is_micro && dot3(n_old, n_new) > 0.1 {
+                    let rot_cos = dot3(n_old, n_new);
+                    min_rot_cos = min_rot_cos.min(rot_cos);
+                    if rot_cos < settings.min_normal_cos {
+                        let micro_ok = if is_micro && rot_cos > 0.1 {
                             let c64 = scale3(
                                 add3(
                                     add3(to_f64_point(na), to_f64_point(nb)),
@@ -906,6 +1040,11 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
                 Some((v, u)),
                 &[],
             ) {
+                continue;
+            }
+
+            let _ = min_rot_cos;
+            if !state.check_candidates_sdf_aligned(oracle, &cand_with_n, 1e-3) {
                 continue;
             }
 
@@ -1107,6 +1246,9 @@ fn flip_edges<F: Function + RenderHints + Clone>(
             if state.creates_smooth_fold(&cands_n, &ignore, None, &[]) {
                 continue;
             }
+            if !state.check_candidates_sdf_aligned(oracle, &cands_n, 1e-3) {
+                continue;
+            }
             if !state.check_candidates_crossing_free(&cands, &ignore, None, None)
             {
                 continue;
@@ -1239,8 +1381,10 @@ fn tangential_smooth<F: Function + RenderHints + Clone>(
 
                     if validate_and_commit_vertex_move(
                         state,
+                        oracle,
                         v,
                         p_new,
+                        false,
                         &star,
                         &star_old,
                         min_ang_before,
@@ -1278,6 +1422,15 @@ fn tangential_smooth<F: Function + RenderHints + Clone>(
                 };
                 let avg_len = 0.5 * (dist3(pv, pa) + dist3(pv, pb));
 
+                let d_ab = dot3(n_a, n_b);
+                let crease_reach = if d_ab < -0.5 {
+                    let sin_half = ((1.0 + d_ab).max(0.0) * 0.5).sqrt().max(0.03);
+                    (max_surf_dist / sin_half)
+                        .min(1.5 * avg_len)
+                        .max(max_surf_dist)
+                } else {
+                    max_surf_dist
+                };
                 for &lambda in &[0.5_f64, 0.25] {
                     let p_slid = add3(pv, scale3(d_tan, lambda));
                     let Some(p_proj) = oracle.project_to_crease(
@@ -1287,12 +1440,20 @@ fn tangential_smooth<F: Function + RenderHints + Clone>(
                         n_b,
                         s_b,
                         avg_len,
-                        max_surf_dist,
+                        crease_reach,
                     ) else {
                         continue;
                     };
                     if max_surf_dist > 0.0
-                        && dist3(p_proj, p_slid) > max_surf_dist
+                        && dist3(p_proj, p_slid) > crease_reach
+                    {
+                        continue;
+                    }
+                    if d_ab < -0.5
+                        && max_surf_dist > 0.0
+                        && !oracle
+                            .surf_dist(p_proj)
+                            .is_some_and(|sd| sd <= max_surf_dist)
                     {
                         continue;
                     }
@@ -1314,8 +1475,10 @@ fn tangential_smooth<F: Function + RenderHints + Clone>(
 
                     if validate_and_commit_vertex_move(
                         state,
+                        oracle,
                         v,
                         p_new,
+                        true,
                         &star,
                         &star_old,
                         min_ang_before,
@@ -1337,10 +1500,12 @@ fn tangential_smooth<F: Function + RenderHints + Clone>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_and_commit_vertex_move(
+fn validate_and_commit_vertex_move<F: Function + RenderHints + Clone>(
     state: &mut RemeshState,
+    oracle: &mut ImplicitOracle<'_, F>,
     v: u32,
     p_new: [f32; 3],
+    is_crease_vert: bool,
     star: &[u32],
     star_old: &[(u32, [f64; 3], f64)],
     min_ang_before: f64,
@@ -1352,6 +1517,7 @@ fn validate_and_commit_vertex_move(
     cands.clear();
     cands_n.clear();
     let mut min_ang_after = std::f64::consts::PI;
+    let mut min_rot_cos = 1.0_f64;
 
     for &(ti, n_old, _) in star_old {
         let t = state.tris[ti as usize];
@@ -1376,7 +1542,9 @@ fn validate_and_commit_vertex_move(
         let Some((n_new, _, _, ang_new)) = tri_metrics(na, nb, nc) else {
             return false;
         };
-        if dot3(n_old, n_new) < cos_normal_min {
+        let rot_cos = dot3(n_old, n_new);
+        min_rot_cos = min_rot_cos.min(rot_cos);
+        if rot_cos < cos_normal_min {
             return false;
         }
         min_ang_after = min_ang_after.min(ang_new);
@@ -1390,6 +1558,11 @@ fn validate_and_commit_vertex_move(
     }
 
     if state.creates_smooth_fold(cands_n, star, None, &[]) {
+        return false;
+    }
+
+    let _ = (is_crease_vert, min_rot_cos);
+    if !state.check_candidates_sdf_aligned(oracle, cands_n, 1e-3) {
         return false;
     }
 

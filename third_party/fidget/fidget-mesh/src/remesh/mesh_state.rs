@@ -250,25 +250,37 @@ impl RemeshState {
         state
     }
 
-    /// Detects initial sharp crease edges where the mesh face dihedral meets
-    /// `crease_angle_deg` AND the analytical SDF gradient confirms a genuine
-    /// sharp feature rather than a coarse smooth fillet discretization.
-    fn detect_initial_creases<F: Function + RenderHints + Clone>(
+    /// Detects (or refreshes) sharp crease edges where the mesh face dihedral
+    /// meets `crease_angle_deg` AND the analytical SDF gradient confirms a
+    /// genuine sharp feature between two on-surface CAD faces (excluding both
+    /// coarse smooth fillets and off-plane bevel/sawtooth artifacts).
+    pub(crate) fn detect_initial_creases<F: Function + RenderHints + Clone>(
         &mut self,
         oracle: &mut ImplicitOracle<'_, F>,
         crease_angle_deg: f64,
     ) {
+        self.crease_edges.clear();
         if !(crease_angle_deg > 0.0 && crease_angle_deg < 180.0) {
             return;
         }
         let cos_crease = crease_angle_deg.to_radians().cos();
         let cos_grad_verify = (0.65 * crease_angle_deg).to_radians().cos();
+        // Both faces meeting at a genuine CAD crease must align reasonably with
+        // their own analytical SDF gradient (within ~35 deg), preventing
+        // off-plane bevel notches / chamfered corners / sawtooth facets from
+        // being locked as genuine creases and pinned as degree >= 3 corners.
+        let cos_face_align = 35.0_f64.to_radians().cos();
         let min_probe_step = 0.02 * self.median_edge_length();
 
         let nt = self.tris.len();
         let mut tri_normals: Vec<Option<[f64; 3]>> = Vec::with_capacity(nt);
         let mut tri_centroids: Vec<[f64; 3]> = Vec::with_capacity(nt);
-        for t in &self.tris {
+        for (ti, t) in self.tris.iter().enumerate() {
+            if !self.tri_alive[ti] {
+                tri_normals.push(None);
+                tri_centroids.push([0.0; 3]);
+                continue;
+            }
             let pa = self.verts[t[0] as usize];
             let pb = self.verts[t[1] as usize];
             let pc = self.verts[t[2] as usize];
@@ -285,15 +297,19 @@ impl RemeshState {
 
         // Collect candidate crease edges (mesh dihedral >= crease_angle_deg)
         // and verify each against the analytical SDF gradient jump across the
-        // edge so neither coarse smooth fillets nor tiny Stage 2 coplanar
-        // slivers are falsely locked as sharp creases.
-        let mut candidates: Vec<((u32, u32), f64)> = Vec::new();
+        // edge so neither coarse smooth fillets nor off-plane bevel notches
+        // are falsely locked as sharp creases.
+        let mut candidates: Vec<((u32, u32), f64, [f64; 3], [f64; 3])> =
+            Vec::new();
         let mut probe_pts: Vec<[f64; 3]> = Vec::new();
         let mut crease_cos: std::collections::HashMap<(u32, u32), f64> =
             std::collections::HashMap::new();
         let mut seen: HashSet<(u32, u32)> = HashSet::new();
 
         for ti in 0..nt {
+            if !self.tri_alive[ti] {
+                continue;
+            }
             let Some(n0) = tri_normals[ti] else {
                 continue;
             };
@@ -308,6 +324,9 @@ impl RemeshState {
                 let Some(tj) = self.find_opposite_tri(b, a) else {
                     continue;
                 };
+                if !self.tri_alive[tj as usize] {
+                    continue;
+                }
                 let Some(n1) = tri_normals[tj as usize] else {
                     continue;
                 };
@@ -326,7 +345,7 @@ impl RemeshState {
                             c
                         }
                     };
-                    candidates.push((ek, cos_d));
+                    candidates.push((ek, cos_d, n0, n1));
                     probe_pts.push(probe_from(tri_centroids[ti]));
                     probe_pts.push(probe_from(tri_centroids[tj as usize]));
                 }
@@ -335,43 +354,227 @@ impl RemeshState {
 
         if !candidates.is_empty() {
             let grads = oracle.eval_grads_batch(&probe_pts);
-            for (i, &(ek, cos_d)) in candidates.iter().enumerate() {
+            let mut deferred_gap: Vec<((u32, u32), f64)> = Vec::new();
+            for (i, &(ek, cos_d, n0, n1)) in candidates.iter().enumerate() {
                 let g0 = grads[2 * i].and_then(|(_, g)| normalize3(g));
                 let g1 = grads[2 * i + 1].and_then(|(_, g)| normalize3(g));
-                let is_genuine_crease = match (g0, g1) {
-                    (Some(u0), Some(u1)) => {
-                        dot3(u0, u1).clamp(-1.0, 1.0) <= cos_grad_verify
-                    }
-                    _ => true,
+                let (grad_jump_ok, face_align_ok) = match (g0, g1) {
+                    (Some(u0), Some(u1)) => (
+                        dot3(u0, u1).clamp(-1.0, 1.0) <= cos_grad_verify,
+                        dot3(n0, u0) >= cos_face_align
+                            && dot3(n1, u1) >= cos_face_align,
+                    ),
+                    _ => (true, true),
                 };
-                if is_genuine_crease {
+                if grad_jump_ok && face_align_ok {
                     self.crease_edges.insert(ek);
                     crease_cos.insert(ek, cos_d);
+                } else if grad_jump_ok {
+                    deferred_gap.push((ek, cos_d));
+                }
+            }
+
+            // Re-bridge any single-edge gap connecting open crease endpoints
+            // (`cdeg == 1`) along a continuous sharp rim (either `1 <-> 1`, or
+            // `1 -> junction` where the incoming crease tangent continues
+            // smoothly forward) so a slightly-tilted sliver triangle never
+            // fractures a continuous rim into a pinned `cdeg == 1` Corner.
+            let mut cdeg_tmp = vec![0u32; self.verts.len()];
+            let mut cnb_tmp = vec![NONE; self.verts.len()];
+            for &(a, b) in &self.crease_edges {
+                cdeg_tmp[a as usize] += 1;
+                cdeg_tmp[b as usize] += 1;
+                cnb_tmp[a as usize] = b;
+                cnb_tmp[b as usize] = a;
+            }
+            for &(ek, cos_d) in &deferred_gap {
+                if cdeg_tmp[ek.0 as usize] == 1
+                    && cdeg_tmp[ek.1 as usize] == 1
+                {
+                    self.crease_edges.insert(ek);
+                    crease_cos.insert(ek, cos_d);
+                    cdeg_tmp[ek.0 as usize] += 1;
+                    cdeg_tmp[ek.1 as usize] += 1;
+                }
+            }
+            for &(ek, cos_d) in &deferred_gap {
+                if self.crease_edges.contains(&ek) {
+                    continue;
+                }
+                let (open_v, dst_v) = if cdeg_tmp[ek.0 as usize] == 1
+                    && cdeg_tmp[ek.1 as usize] >= 1
+                {
+                    (ek.0, ek.1)
+                } else if cdeg_tmp[ek.1 as usize] == 1
+                    && cdeg_tmp[ek.0 as usize] >= 1
+                {
+                    (ek.1, ek.0)
+                } else {
+                    continue;
+                };
+                let nb_in = cnb_tmp[open_v as usize];
+                if nb_in == NONE || nb_in == dst_v {
+                    continue;
+                }
+                let po = to_f64_point(self.verts[open_v as usize]);
+                let pd = to_f64_point(self.verts[dst_v as usize]);
+                let pn = to_f64_point(self.verts[nb_in as usize]);
+                let (Some(d_in), Some(d_mid)) =
+                    (normalize3(sub3(po, pn)), normalize3(sub3(pd, po)))
+                else {
+                    continue;
+                };
+                if dot3(d_in, d_mid) > 0.25 {
+                    self.crease_edges.insert(ek);
+                    crease_cos.insert(ek, cos_d);
+                    cdeg_tmp[ek.0 as usize] += 1;
+                    cdeg_tmp[ek.1 as usize] += 1;
+                }
+            }
+            // Also check alive mesh edges directly connecting two remaining
+            // `cdeg == 1` endpoints whose incoming crease tangents continue
+            // smoothly across the gap edge (e.g., a rim edge whose opposite
+            // triangles dipped just below `crease_angle_deg`).
+            let median_l = self.median_edge_length();
+            let gap_max_len = 1.25 * median_l;
+            let cos_gap_dih = (0.5 * crease_angle_deg).to_radians().cos();
+            let mut bridge_edges: Vec<((u32, u32), f64)> = Vec::new();
+            for (vi, &deg) in cdeg_tmp.iter().enumerate() {
+                if deg != 1 || !self.vert_alive[vi] {
+                    continue;
+                }
+                let u = vi as u32;
+                let nu = cnb_tmp[vi];
+                if nu == NONE {
+                    continue;
+                }
+                let pu = to_f64_point(self.verts[vi]);
+                let Some(dir_in) =
+                    normalize3(sub3(pu, to_f64_point(self.verts[nu as usize])))
+                else {
+                    continue;
+                };
+                let mut c = self.vert_head[vi];
+                while c != NONE {
+                    let ti = (c / 3) as usize;
+                    let k = (c % 3) as usize;
+                    let v = self.tris[ti][(k + 1) % 3];
+                    c = self.corner_next[c as usize];
+                    if u >= v || cdeg_tmp[v as usize] != 1 {
+                        continue;
+                    }
+                    let ek = edge_key(u, v);
+                    if self.crease_edges.contains(&ek) {
+                        continue;
+                    }
+                    let nv_nb = cnb_tmp[v as usize];
+                    if nv_nb == NONE || nv_nb == u || nu == v {
+                        continue;
+                    }
+                    let pv = to_f64_point(self.verts[v as usize]);
+                    let len = dist3(pu, pv);
+                    if !(len > 0.0 && len <= gap_max_len) {
+                        continue;
+                    }
+                    let Some(dir_mid) = normalize3(sub3(pv, pu)) else {
+                        continue;
+                    };
+                    let Some(dir_out) = normalize3(sub3(
+                        to_f64_point(self.verts[nv_nb as usize]),
+                        pv,
+                    )) else {
+                        continue;
+                    };
+                    if dot3(dir_in, dir_mid) < 0.25
+                        || dot3(dir_mid, dir_out) < 0.25
+                    {
+                        continue;
+                    }
+                    let Some((t0, t1, _, _)) = self.edge_triangles(u, v) else {
+                        continue;
+                    };
+                    let (Some(n0), Some(n1)) =
+                        (tri_normals[t0 as usize], tri_normals[t1 as usize])
+                    else {
+                        continue;
+                    };
+                    let cos_d = dot3(n0, n1).clamp(-1.0, 1.0);
+                    if cos_d <= cos_gap_dih || len <= 0.12 * self.median_edge_length() {
+                        bridge_edges.push((ek, cos_d));
+                    }
+                }
+            }
+            for (ek, cos_d) in bridge_edges {
+                if cdeg_tmp[ek.0 as usize] == 1
+                    && cdeg_tmp[ek.1 as usize] == 1
+                {
+                    self.crease_edges.insert(ek);
+                    crease_cos.insert(ek, cos_d);
+                    cdeg_tmp[ek.0 as usize] += 1;
+                    cdeg_tmp[ek.1 as usize] += 1;
                 }
             }
         }
 
         // Prune isolated 1-edge crease spurs (both endpoints crease_deg == 1)
-        // with dihedral < 60 deg, which are discretization artifacts on curved
-        // fillets/rounds rather than macroscopic CAD creases.
+        // with dihedral < 60 deg, and hairpin 1-edge crease spurs (one endpoint
+        // cdeg == 1 folding back at < 25 deg onto another crease edge at the
+        // shared endpoint), which are triangulation sliver artifacts rather
+        // than macroscopic CAD creases.
         let cos_60 = 60.0_f64.to_radians().cos();
+        let cos_hairpin = 25.0_f64.to_radians().cos();
         let mut cdeg = vec![0u32; self.verts.len()];
+        let mut cadj: Vec<Vec<u32>> = vec![Vec::new(); self.verts.len()];
         for &(a, b) in &self.crease_edges {
             cdeg[a as usize] += 1;
             cdeg[b as usize] += 1;
+            cadj[a as usize].push(b);
+            cadj[b as usize].push(a);
         }
+        let is_hairpin_spur = |tip: u32, root: u32| -> bool {
+            if cdeg[tip as usize] != 1 || cdeg[root as usize] < 2 {
+                return false;
+            }
+            let pr = to_f64_point(self.verts[root as usize]);
+            let Some(d_tip) =
+                normalize3(sub3(to_f64_point(self.verts[tip as usize]), pr))
+            else {
+                return true;
+            };
+            cadj[root as usize].iter().any(|&other| {
+                other != tip
+                    && normalize3(sub3(
+                        to_f64_point(self.verts[other as usize]),
+                        pr,
+                    ))
+                    .is_some_and(|d_oth| dot3(d_tip, d_oth) > cos_hairpin)
+            })
+        };
         self.crease_edges.retain(|&(a, b)| {
             if cdeg[a as usize] == 1 && cdeg[b as usize] == 1 {
                 crease_cos.get(&(a, b)).copied().unwrap_or(-1.0) <= cos_60
+            } else if is_hairpin_spur(a, b) || is_hairpin_spur(b, a) {
+                false
             } else {
                 true
             }
         });
     }
 
-    /// Computes median edge length of all alive edges in the current mesh.
+    /// Computes the auto-sizing edge length of all alive edges in the current
+    /// mesh as `max(unweighted_median, 0.35 * area_weighted_median)`.
+    ///
+    /// On uniform meshes and normal adaptive engineering parts (`d_base..d_max`
+    /// with 2:1..4:1 local refinement on fillets/teeth), `unweighted_median`
+    /// dominates and preserves full feature resolution. On extreme sub-cell
+    /// acute knife-edges (`d_max + 2` split clusters with 16:1 edge ratios
+    /// covering <5% of the surface), the `0.35 * area_weighted_median` floor
+    /// prevents tiny micro-edges from collapsing global `L` and causing a
+    /// 50x uniform-remesh triangle explosion.
     pub(crate) fn median_edge_length(&self) -> f64 {
-        let mut lens: Vec<f64> = Vec::with_capacity(self.alive_tris * 3 / 2);
+        let mut edges: Vec<(f64, f64)> =
+            Vec::with_capacity(self.alive_tris * 3 / 2);
+        let mut total_w = 0.0_f64;
         for (ti, t) in self.tris.iter().enumerate() {
             if !self.tri_alive[ti] {
                 continue;
@@ -380,19 +583,34 @@ impl RemeshState {
                 let a = t[k];
                 let b = t[(k + 1) % 3];
                 if a < b {
-                    lens.push(dist3(
+                    let len = dist3(
                         to_f64_point(self.verts[a as usize]),
                         to_f64_point(self.verts[b as usize]),
-                    ));
+                    );
+                    let w = len * len;
+                    if w > 0.0 && w.is_finite() {
+                        edges.push((len, w));
+                        total_w += w;
+                    }
                 }
             }
         }
-        if lens.is_empty() {
+        if edges.is_empty() || !(total_w > 0.0) {
             return 1.0;
         }
-        let mid = lens.len() / 2;
-        lens.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-        lens[mid].max(1e-6)
+        edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let unweighted_med = edges[edges.len() / 2].0;
+        let half = 0.5 * total_w;
+        let mut acc = 0.0_f64;
+        let mut area_med = edges.last().unwrap().0;
+        for &(len, w) in &edges {
+            acc += w;
+            if acc >= half {
+                area_med = len;
+                break;
+            }
+        }
+        unweighted_med.max(0.35 * area_med).max(1e-6)
     }
 
     #[inline]
@@ -1211,6 +1429,47 @@ impl RemeshState {
         }
 
         false
+    }
+
+    /// Verifies that every candidate triangle's outward normal aligns positively
+    /// with the analytical SDF gradient at its centroid (`n_tri · ∇f(c) > min_dot`),
+    /// preventing Stage 3 edits from introducing SDF-normal-inverted triangles
+    /// across sharp or acute creases.
+    pub(crate) fn check_candidates_sdf_aligned<
+        F: Function + RenderHints + Clone,
+    >(
+        &self,
+        oracle: &mut ImplicitOracle<'_, F>,
+        cands_n: &[(CandidateTri, [f64; 3])],
+        min_dot: f64,
+    ) -> bool {
+        if cands_n.is_empty() {
+            return true;
+        }
+        let mut cents: Vec<[f64; 3]> = Vec::with_capacity(cands_n.len());
+        for (c, _) in cands_n {
+            let a = to_f64_point(c.pts[0]);
+            let b = to_f64_point(c.pts[1]);
+            let d = to_f64_point(c.pts[2]);
+            cents.push([
+                (a[0] + b[0] + d[0]) / 3.0,
+                (a[1] + b[1] + d[1]) / 3.0,
+                (a[2] + b[2] + d[2]) / 3.0,
+            ]);
+        }
+        let grads = oracle.eval_grads_batch(&cents);
+        for ((_, n), g_opt) in cands_n.iter().zip(grads.into_iter()) {
+            let Some((_, g)) = g_opt else {
+                continue;
+            };
+            let Some(ug) = normalize3(g) else {
+                continue;
+            };
+            if !(dot3(*n, ug) > min_dot) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Compacts alive vertices and triangles into a clean indexed [`Mesh`].
