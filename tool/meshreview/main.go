@@ -52,8 +52,12 @@ type qualityReport struct {
 func main() {
 	outDir := flag.String("out", "tmp/meshreview", "Output directory for .obj meshes")
 	subdivision := flag.Int("subdivision", 6, "Octree subdivision depth")
-	algo := flag.String("algo", "simplex", "Meshing algorithm (simplex, certified-mdc, mdc-repair, mdc, marching-cubes)")
+	algo := flag.String("algo", "certified-mdc", "Meshing algorithm (certified-mdc, simplex, mdc-repair, mdc, marching-cubes)")
 	simplifyTol := flag.Float64("simplify-tol", -1, "Simplex simplification tolerance in mm (<0 = auto, 0 = raw undecimated)")
+	remeshIterations := flag.Int("remesh-iterations", -1, "certified-mdc Stage 3 remesh iterations (<0 = CLI default, 0 = raw Stage 1+2)")
+	creaseAngle := flag.Float64("crease-angle", 0, "certified-mdc Stage 3 sharp crease angle threshold in degrees (<=0 = CLI default)")
+	targetEdgeLength := flag.Float64("target-edge-length", 0, "certified-mdc Stage 3 target edge length in mm (<=0 = auto)")
+	remeshAdaptive := flag.String("remesh-adaptive", "", "certified-mdc Stage 3 adaptive sizing ('true', 'false', or '' for CLI default)")
 	bbox := flag.String("bbox", "", "Optional bounding box (e.g. auto or x0,y0,z0,x1,y1,z1)")
 	gslBin := flag.String("gsl", "./bin/gsl", "Path to the compiled gsl binary")
 	keepSTL := flag.Bool("keep-stl", false, "Also copy the generated .stl files alongside .obj")
@@ -104,6 +108,20 @@ func main() {
 		}
 		if *algo == "simplex" && *simplifyTol >= 0 {
 			args = append(args, "--simplify-tol", strconv.FormatFloat(*simplifyTol, 'g', -1, 64))
+		}
+		if *algo == "certified-mdc" {
+			if *remeshIterations >= 0 {
+				args = append(args, "--remesh-iterations", strconv.Itoa(*remeshIterations))
+			}
+			if *creaseAngle > 0 {
+				args = append(args, "--crease-angle", strconv.FormatFloat(*creaseAngle, 'g', -1, 64))
+			}
+			if *targetEdgeLength > 0 {
+				args = append(args, "--target-edge-length", strconv.FormatFloat(*targetEdgeLength, 'g', -1, 64))
+			}
+			if *remeshAdaptive != "" {
+				args = append(args, "--remesh-adaptive="+*remeshAdaptive)
+			}
 		}
 		if *bbox != "" {
 			args = append(args, "--bbox="+*bbox)

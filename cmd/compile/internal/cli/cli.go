@@ -61,7 +61,16 @@ func PrintUsage(w io.Writer) {
 	fmt.Fprintf(w, "        declared or inferred, when it is bounded; else the @scene box, an edge of\n")
 	fmt.Fprintf(w, "        its size centred on the origin, as the viewer frames it; else auto)\n")
 	fmt.Fprintf(w, "      --algo string\n")
-	fmt.Fprintf(w, "        Meshing algorithm (simplex, certified-mdc, mdc-repair, mdc, or marching-cubes) (default \"simplex\")\n")
+	fmt.Fprintf(w, "        Meshing algorithm (certified-mdc, simplex, mdc-repair, mdc, or marching-cubes) (default \"certified-mdc\")\n")
+	fmt.Fprintf(w, "      --remesh-iterations int\n")
+	fmt.Fprintf(w, "        Stage 3 isotropic remeshing iterations for certified-mdc; 0 disables Stage 3 and outputs\n")
+	fmt.Fprintf(w, "        the raw Stage 1+2 certified MDC mesh (default 5)\n")
+	fmt.Fprintf(w, "      --crease-angle float\n")
+	fmt.Fprintf(w, "        Sharp crease dihedral angle threshold in degrees for certified-mdc remeshing (default 30)\n")
+	fmt.Fprintf(w, "      --target-edge-length float\n")
+	fmt.Fprintf(w, "        Target edge length in mm for certified-mdc remeshing; 0 derives it automatically (default 0)\n")
+	fmt.Fprintf(w, "      --remesh-adaptive\n")
+	fmt.Fprintf(w, "        Use curvature-adaptive edge sizing for certified-mdc Stage 3 remeshing (default false)\n")
 	fmt.Fprintf(w, "      --simplify-tol float\n")
 	fmt.Fprintf(w, "        Post-meshing QEM decimation tolerance in mm for simplex (default: auto cell-scaled;\n")
 	fmt.Fprintf(w, "        0 disables decimation and outputs the raw simplex mesh)\n")
@@ -234,6 +243,18 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		}
 		if cfg.HasSimplifyTol {
 			meshOpts = append(meshOpts, mesh.WithSimplifyTolerance(cfg.SimplifyTol))
+		}
+		if cfg.HasRemeshIterations {
+			meshOpts = append(meshOpts, mesh.WithRemeshIterations(cfg.RemeshIterations))
+		}
+		if cfg.HasCreaseAngle {
+			meshOpts = append(meshOpts, mesh.WithCreaseAngle(cfg.CreaseAngle))
+		}
+		if cfg.HasTargetEdgeLength {
+			meshOpts = append(meshOpts, mesh.WithTargetEdgeLength(cfg.TargetEdgeLength))
+		}
+		if cfg.HasRemeshAdaptive {
+			meshOpts = append(meshOpts, mesh.WithRemeshAdaptive(cfg.RemeshAdaptive))
 		}
 		declared, hasDeclared := [6]float32{}, false
 		if !cfg.HasBbox && !cfg.AutoBbox && len(sourceTexts) == 1 {

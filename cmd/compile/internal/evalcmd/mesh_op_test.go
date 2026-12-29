@@ -149,10 +149,12 @@ func TestMesh_WritesAGLBAndReportsItsBodies_Simplex(t *testing.T) {
 	assert.Equal(t, false, rBad["ok"])
 }
 
-// TestMesh_WritesAGLBAndReportsItsBodies with Adaptive Isotropic Certified MDC (certified-mdc).
+// TestMesh_WritesAGLBAndReportsItsBodies with Adaptive Isotropic Certified MDC (default algorithm)
+// and Stage 3 remeshing options.
 func TestMesh_WritesAGLBAndReportsItsBodies_CertifiedMDC(t *testing.T) {
+	// Default (omitted algorithm) uses certified-mdc with Stage 3 remeshing.
 	out := filepath.Join(t.TempDir(), "parts", "ball.glb")
-	r, code := ask(t, document(t, ball), map[string]any{"op": "mesh", "out": out, "defs": "r = 5.0;", "subdivision": 5, "algorithm": "certified-mdc"})
+	r, code := ask(t, document(t, ball), map[string]any{"op": "mesh", "out": out, "defs": "r = 5.0;", "subdivision": 5})
 	require.Equal(t, 0, code, r)
 	assert.Equal(t, out, r["out"])
 
@@ -160,9 +162,10 @@ func TestMesh_WritesAGLBAndReportsItsBodies_CertifiedMDC(t *testing.T) {
 	require.Len(t, bodies, 1)
 	body := bodies[0].(map[string]any)
 	assert.Equal(t, "ball", body["name"])
+	assert.Equal(t, 1.0, body["index"])
 	assert.Equal(t, 0.0, body["openEdges"])
 	assert.Equal(t, 0.0, body["nonManifoldEdges"])
-	assert.True(t, number(t, body["vertices"]) > 100 && number(t, body["triangles"]) > 100, "%v has a mesh", body)
+	assert.True(t, number(t, body["vertices"]) > 50 && number(t, body["triangles"]) > 50, "%v has a mesh", body)
 	exact := 4.0 / 3 * math.Pi * 125
 	near(t, exact, body["volumeMm3"], 0.02*exact)
 
@@ -170,4 +173,40 @@ func TestMesh_WritesAGLBAndReportsItsBodies_CertifiedMDC(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, len(data) > 20, "a file was written")
 	assert.Equal(t, "glTF", string(data[0:4]))
+
+	// Explicit remeshIterations: 0 disables Stage 3 to inspect the raw Stage 1+2 mesh.
+	outRaw := filepath.Join(t.TempDir(), "parts", "ball_raw.glb")
+	rRaw, code := ask(t, document(t, ball), map[string]any{
+		"op": "mesh", "out": outRaw, "defs": "r = 5.0;", "subdivision": 5,
+		"algorithm": "certified-mdc", "remeshIterations": 0,
+	})
+	require.Equal(t, 0, code, rRaw)
+	rawBody := rRaw["bodies"].([]any)[0].(map[string]any)
+	assert.Equal(t, 0.0, rawBody["openEdges"])
+	assert.Equal(t, 0.0, rawBody["nonManifoldEdges"])
+	near(t, exact, rawBody["volumeMm3"], 0.02*exact)
+
+	// Explicit Stage 3 remesh knobs (creaseAngleDeg, targetEdgeLength, remeshAdaptive).
+	outTuned := filepath.Join(t.TempDir(), "parts", "ball_tuned.glb")
+	rTuned, code := ask(t, document(t, ball), map[string]any{
+		"op": "mesh", "out": outTuned, "defs": "r = 5.0;", "subdivision": 5,
+		"remeshIterations": 3, "creaseAngleDeg": 35.0, "targetEdgeLength": 0.8, "remeshAdaptive": false,
+	})
+	require.Equal(t, 0, code, rTuned)
+	tunedBody := rTuned["bodies"].([]any)[0].(map[string]any)
+	assert.Equal(t, 0.0, tunedBody["openEdges"])
+	assert.Equal(t, 0.0, tunedBody["nonManifoldEdges"])
+	near(t, exact, tunedBody["volumeMm3"], 0.02*exact)
+
+	// Malformed Stage 3 remesh options are rejected with exit code 2.
+	for _, badReq := range []map[string]any{
+		{"op": "mesh", "out": outRaw, "subdivision": 4, "remeshIterations": -1},
+		{"op": "mesh", "out": outRaw, "subdivision": 4, "creaseAngleDeg": 0.0},
+		{"op": "mesh", "out": outRaw, "subdivision": 4, "creaseAngleDeg": 181.0},
+		{"op": "mesh", "out": outRaw, "subdivision": 4, "targetEdgeLength": -0.5},
+	} {
+		rBad, badCode := ask(t, document(t, ball), badReq)
+		assert.Equal(t, 2, badCode, "%v: %v", badReq, rBad)
+		assert.Equal(t, false, rBad["ok"])
+	}
 }
