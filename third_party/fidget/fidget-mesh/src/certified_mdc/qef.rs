@@ -40,6 +40,9 @@ pub const DEFAULT_EIGEN_CUTOFF: f64 = 1e-3;
 pub struct SharpQefSolution {
     /// Optimal position strictly inside `[eps, 1 - eps]^3` (cell-local coords).
     pub pos: [f64; 3],
+    /// Unconstrained minimum-norm QEF optimum in cell-local coordinates (may
+    /// lie outside `[0, 1]^3`; equals `pos` when unclamped).
+    pub unconstrained_pos: [f64; 3],
     /// Dimensionless RMS plane-distance residual in cell units.
     pub rms_residual: f64,
     /// Numerical rank (`0..=3`) of the normal matrix.
@@ -144,13 +147,34 @@ impl SharpQef {
 
     /// Solves the sharp-feature QEF clamped to `[eps, 1 - eps]^3`.
     pub fn solve(&self, eps: f64) -> SharpQefSolution {
+        self.solve_with_cutoff(eps, DEFAULT_EIGEN_CUTOFF)
+    }
+
+    /// Solves the sharp-feature QEF clamped to `[eps, 1 - eps]^3` using a
+    /// caller-specified relative eigenvalue cutoff `eigen_cutoff`.
+    pub fn solve_with_cutoff(
+        &self,
+        eps: f64,
+        eigen_cutoff: f64,
+    ) -> SharpQefSolution {
         let eps = eps.clamp(1e-7, 0.49);
-        self.solve_in_box([eps; 3], [1.0 - eps; 3])
+        self.solve_in_box_with_cutoff([eps; 3], [1.0 - eps; 3], eigen_cutoff)
     }
 
     /// Solves the sharp-feature QEF clamped to the per-axis box
     /// `[lo[0], hi[0]] × [lo[1], hi[1]] × [lo[2], hi[2]]` inside `[0, 1]^3`.
     pub fn solve_in_box(&self, lo: [f64; 3], hi: [f64; 3]) -> SharpQefSolution {
+        self.solve_in_box_with_cutoff(lo, hi, DEFAULT_EIGEN_CUTOFF)
+    }
+
+    /// Solves the sharp-feature QEF clamped to `[lo, hi]` inside `[0, 1]^3`
+    /// using a caller-specified relative eigenvalue cutoff `eigen_cutoff`.
+    pub fn solve_in_box_with_cutoff(
+        &self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        eigen_cutoff: f64,
+    ) -> SharpQefSolution {
         let mut bx_lo = [0.0f64; 3];
         let mut bx_hi = [1.0f64; 3];
         for k in 0..3 {
@@ -168,6 +192,7 @@ impl SharpQef {
         if self.plane_count == 0 {
             return SharpQefSolution {
                 pos: [m.x, m.y, m.z],
+                unconstrained_pos: [m.x, m.y, m.z],
                 rms_residual: 0.0,
                 rank: 0,
                 clamped: false,
@@ -183,6 +208,7 @@ impl SharpQef {
         if !(max_eval > 1e-12) || !max_eval.is_finite() {
             return SharpQefSolution {
                 pos: [m.x, m.y, m.z],
+                unconstrained_pos: [m.x, m.y, m.z],
                 rms_residual: self.rms_residual(m),
                 rank: 0,
                 clamped: false,
@@ -190,7 +216,7 @@ impl SharpQef {
             };
         }
 
-        let cutoff = max_eval * DEFAULT_EIGEN_CUTOFF;
+        let cutoff = max_eval * eigen_cutoff.clamp(1e-12, 0.5);
         let mut step = Vector3::zeros();
         let mut rank = 0u8;
         for i in 0..3 {
@@ -203,6 +229,11 @@ impl SharpQef {
         }
 
         let unconstrained = m + step;
+        let unc_arr = if unconstrained.iter().all(|v| v.is_finite()) {
+            [unconstrained.x, unconstrained.y, unconstrained.z]
+        } else {
+            [m.x, m.y, m.z]
+        };
         let in_box = unconstrained.x >= bx_lo[0]
             && unconstrained.x <= bx_hi[0]
             && unconstrained.y >= bx_lo[1]
@@ -212,7 +243,8 @@ impl SharpQef {
 
         if in_box && unconstrained.iter().all(|v| v.is_finite()) {
             return SharpQefSolution {
-                pos: [unconstrained.x, unconstrained.y, unconstrained.z],
+                pos: unc_arr,
+                unconstrained_pos: unc_arr,
                 rms_residual: self.rms_residual(unconstrained),
                 rank,
                 clamped: false,
@@ -230,7 +262,10 @@ impl SharpQef {
 
         // Exact active-set minimization of regularized QEF over [bx_lo, bx_hi]:
         // E_reg(x) = E(x) + reg * ||x - m||^2
-        let reg = max_eval * 1e-4;
+        // Use a small relative regularization (<= 1e-7 * max_eval) so acute
+        // knife-edges (lambda_min / lambda_max ~ 1e-3 at 5 deg) are not pulled
+        // off their planes toward the interior mass point when clamped.
+        let reg = max_eval * (eigen_cutoff * 1e-3).clamp(1e-10, 1e-7);
         let a_reg = self.ata + Matrix3::identity() * reg;
         let b_reg = self.atb + m * reg;
 
@@ -336,6 +371,7 @@ impl SharpQef {
 
         SharpQefSolution {
             pos: [best_x.x, best_x.y, best_x.z],
+            unconstrained_pos: unc_arr,
             rms_residual: self.rms_residual(best_x),
             rank,
             clamped: true,

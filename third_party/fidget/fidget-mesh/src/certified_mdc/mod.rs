@@ -498,6 +498,7 @@ pub fn verify_all_256_cube_configs() -> usize {
                     sheets.push(octree::SheetComponent {
                         loop_edges,
                         local_pos: adv_local,
+                        unconstrained_local: adv_local,
                         world_pos_f32: wf,
                         qef_rank: 0,
                         qef_clamped: false,

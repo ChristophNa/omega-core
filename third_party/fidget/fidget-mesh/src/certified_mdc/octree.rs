@@ -401,6 +401,9 @@ pub(crate) struct SheetComponent {
     /// Vertex position in cell-local `[0, 1]^3` coordinates (after sharp QEF
     /// solve and optional damped cell-clamped Newton projection).
     pub(crate) local_pos: [f64; 3],
+    /// Unconstrained QEF intersection in cell-local coordinates (may lie
+    /// outside `[0, 1]^3` when `qef_clamped` is `true`).
+    pub(crate) unconstrained_local: [f64; 3],
     /// Quantized `f32` world-space position (strictly inside cell in `f32`).
     pub(crate) world_pos_f32: [f32; 3],
     /// Numerical rank (`0..=3`) of the QEF normal matrix.
@@ -573,6 +576,40 @@ impl<'a, F: Function + RenderHints + Clone> FieldEval<'a, F> {
             &gy,
             &gz,
             Some(&self.mat),
+            ShapeBulkEval::<F::GradSliceEval>::var_value(self.vars),
+        ) {
+            Ok(v) => v.to_vec(),
+            Err(
+                ShapeBulkEvalError::MissingVar(..)
+                | ShapeBulkEvalError::MismatchedVarSlices { .. },
+            ) => unreachable!(),
+        }
+    }
+
+    /// Evaluates `(f, ∇f)` directly at world-space `f32` points (without a
+    /// canonical `mat` transform roundtrip) so triangle-centroid SDF normal
+    /// checks match external world-space field audits bit-for-bit.
+    pub(crate) fn eval_grads_world(
+        &mut self,
+        xs: &[f32],
+        ys: &[f32],
+        zs: &[f32],
+    ) -> Vec<Grad> {
+        if xs.is_empty() {
+            return Vec::new();
+        }
+        let gx: Vec<Grad> =
+            xs.iter().map(|&x| Grad::new(x, 1.0, 0.0, 0.0)).collect();
+        let gy: Vec<Grad> =
+            ys.iter().map(|&y| Grad::new(y, 0.0, 1.0, 0.0)).collect();
+        let gz: Vec<Grad> =
+            zs.iter().map(|&z| Grad::new(z, 0.0, 0.0, 1.0)).collect();
+        match self.eval_grad.eval_raw(
+            self.handle.g_tape(&mut self.tape_storage),
+            &gx,
+            &gy,
+            &gz,
+            None,
             ShapeBulkEval::<F::GradSliceEval>::var_value(self.vars),
         ) {
             Ok(v) => v.to_vec(),
@@ -1486,13 +1523,18 @@ impl AdaptiveOctree {
                 }
                 let sh = &leaf.sheets[entry.sheet_idx];
                 // Preserve sharp unclamped QEF creases/corners that already sit
-                // tightly on f = 0; project smooth/curved or clamped vertices
-                // that drifted off the zero level set.
+                // tightly on f = 0, AND avoid running 1-plane Newton projection
+                // on clamped acute-wedge sheets (min_normal_dot < -0.25) where
+                // single-plane projection slams a shared tip vertex sideways
+                // onto one of the two acute faces and triggers crossings.
                 let is_tight_sharp_crease = sh.qef_rank >= 2
                     && sh.min_normal_dot <= 0.906_307_787 // genuine crease (>= 25°)
                     && !sh.qef_clamped
                     && sh.qef_rms < 0.005
                     && surf_err_cells < 0.01;
+                let is_clamped_acute_wedge = sh.qef_rank >= 2
+                    && sh.qef_clamped
+                    && sh.min_normal_dot < -0.25;
                 // Apply smooth interior wall margins on smooth/curved cells
                 // (rank <= 1, gentle normal spread < 25°, or smooth curved
                 // rounds with normal spread < 48° whose QEF clamped or
@@ -1518,7 +1560,9 @@ impl AdaptiveOctree {
                     pre_clamped_indices.push(ei);
                 }
 
-                if (!is_tight_sharp_crease && surf_err_cells > 0.002)
+                if (!is_tight_sharp_crease
+                    && !is_clamped_acute_wedge
+                    && surf_err_cells > 0.002)
                     || moved_to_box
                 {
                     entry.active = true;
@@ -1889,7 +1933,17 @@ impl AdaptiveOctree {
                 }
             }
 
-            let sol_raw = qef.solve(self.qef_eps);
+            // For acute wedges / obtuse-normal creases (normal angle > 120°,
+            // i.e. wedge < 60°), the QEF eigenvalue ratio scales as tan²(θ/2)
+            // (~0.0019 at 5°, lower with unbalanced crossing counts). Lower
+            // the cutoff to 1e-5 so acute knife-edges retain rank >= 2 instead
+            // of collapsing to off-plane mass points.
+            let eigen_cutoff = if min_normal_dot < -0.5 {
+                1e-5
+            } else {
+                super::qef::DEFAULT_EIGEN_CUTOFF
+            };
+            let sol_raw = qef.solve_with_cutoff(self.qef_eps, eigen_cutoff);
             // Smooth/curved non-crease cells use the smooth interior box so
             // QEF clamping cannot slam adjacent smooth vertices to 1e-4 of a
             // shared cell wall. Genuine sharp creases (rank >= 2 with sharp
@@ -1897,9 +1951,15 @@ impl AdaptiveOctree {
             let is_smooth_qef = (sol_raw.rank <= 1
                 && min_normal_dot > 0.707_106_781) // not antiparallel sliver/wedge
                 || min_normal_dot > 0.906_307_787 // cos(25°)
-                || (sol_raw.clamped && min_normal_dot > 0.707_106_781); // cos(45°)
+                || (sol_raw.clamped
+                    && (min_normal_dot > 0.707_106_781
+                        || min_normal_dot < -0.5)); // smooth or clamped acute-wedge truncation
             let sol = if is_smooth_qef {
-                qef.solve_in_box(smooth_box_lo, smooth_box_hi)
+                qef.solve_in_box_with_cutoff(
+                    smooth_box_lo,
+                    smooth_box_hi,
+                    eigen_cutoff,
+                )
             } else {
                 sol_raw
             };
@@ -1913,6 +1973,7 @@ impl AdaptiveOctree {
             sheets.push(SheetComponent {
                 loop_edges,
                 local_pos: sol.pos,
+                unconstrained_local: sol.unconstrained_pos,
                 world_pos_f32,
                 qef_rank: sol.rank,
                 qef_clamped: sol.clamped,
@@ -1964,25 +2025,125 @@ impl AdaptiveOctree {
             self.populate_leaves(feval, &ids);
 
             let mut to_subdivide: Vec<(usize, bool)> = Vec::new();
+            let mut to_subdivide_seen: HashSet<usize> = HashSet::new();
             let mut same_sign_candidates: Vec<(usize, bool)> = Vec::new();
+            let mut clamped_sharp_targets: Vec<usize> = Vec::new();
 
             for &(id, from_same_sign) in &queue {
                 let depth = self.nodes[id].depth;
+                let coord = self.nodes[id].coord;
                 match &self.nodes[id].kind {
                     NodeKind::Leaf(leaf) => {
                         if depth < self.d_max {
+                            let is_extrap_sharp = |s: &SheetComponent| -> bool {
+                                s.qef_rank >= 2
+                                    && s.qef_clamped
+                                    && s.min_normal_dot <= 0.906_307_787
+                                    && s.unconstrained_local
+                                        .iter()
+                                        .any(|&c| c < -0.01 || c > 1.01)
+                            };
+                            let has_clamped_sharp =
+                                leaf.sheets.iter().any(is_extrap_sharp);
                             let needs_refine = leaf.sheets.len() > 1
                                 || leaf.has_saddle_face
                                 || leaf.max_rms_residual
                                     > self.qef_refine_threshold
                                 || leaf.max_surf_err
                                     > DEFAULT_SURF_ERR_REFINE_THRESHOLD
+                                || has_clamped_sharp
                                 || (leaf.any_clamped
                                     && leaf.max_surf_err > 0.015)
                                 || (leaf.any_extrapolated_far
                                     && leaf.max_rms_residual > 0.015);
-                            if needs_refine {
+                            if needs_refine && to_subdivide_seen.insert(id) {
                                 to_subdivide.push((id, from_same_sign));
+                            }
+                            // If a sharp edge/corner QEF extrapolated into an
+                            // adjacent ambiguous Empty/Full cell (e.g., a
+                            // tilted 3-plane corner or acute knife-edge tip
+                            // poking into an empty cell with mask == 0), refine
+                            // that neighboring cell as well so the corner/tip
+                            // is not chamfered or blunted at d_base.
+                            if has_clamped_sharp {
+                                let step = 1i64 << (self.d_grid - depth);
+                                for sh in &leaf.sheets {
+                                    if !is_extrap_sharp(sh) {
+                                        continue;
+                                    }
+                                    let u = sh.unconstrained_local;
+                                    if !u[0].is_finite()
+                                        || !u[1].is_finite()
+                                        || !u[2].is_finite()
+                                    {
+                                        continue;
+                                    }
+                                    // Step 1 cell toward `u` (and also probe `u`
+                                    // directly when within 1.5 cells).
+                                    let dir_off = [
+                                        if u[0] < 0.0 {
+                                            -1i64
+                                        } else if u[0] > 1.0 {
+                                            1
+                                        } else {
+                                            0
+                                        },
+                                        if u[1] < 0.0 {
+                                            -1i64
+                                        } else if u[1] > 1.0 {
+                                            1
+                                        } else {
+                                            0
+                                        },
+                                        if u[2] < 0.0 {
+                                            -1i64
+                                        } else if u[2] > 1.0 {
+                                            1
+                                        } else {
+                                            0
+                                        },
+                                    ];
+                                    let g_adj = [
+                                        (coord[0] as i64 + dir_off[0]) * step
+                                            + step / 2,
+                                        (coord[1] as i64 + dir_off[1]) * step
+                                            + step / 2,
+                                        (coord[2] as i64 + dir_off[2]) * step
+                                            + step / 2,
+                                    ];
+                                    if let Some(tid) =
+                                        self.find_leaf_at_grid(g_adj)
+                                    {
+                                        clamped_sharp_targets.push(tid);
+                                    }
+                                    if u[0] >= -1.5
+                                        && u[0] <= 2.5
+                                        && u[1] >= -1.5
+                                        && u[1] <= 2.5
+                                        && u[2] >= -1.5
+                                        && u[2] <= 2.5
+                                    {
+                                        let g_u = [
+                                            ((coord[0] as f64 + u[0])
+                                                * (step as f64))
+                                                .floor()
+                                                as i64,
+                                            ((coord[1] as f64 + u[1])
+                                                * (step as f64))
+                                                .floor()
+                                                as i64,
+                                            ((coord[2] as f64 + u[2])
+                                                * (step as f64))
+                                                .floor()
+                                                as i64,
+                                        ];
+                                        if let Some(tid) =
+                                            self.find_leaf_at_grid(g_u)
+                                        {
+                                            clamped_sharp_targets.push(tid);
+                                        }
+                                    }
+                                }
                             }
                         } else if from_same_sign
                             && depth < d_sub_limit
@@ -1992,7 +2153,9 @@ impl AdaptiveOctree {
                             // a 0.2 mm needle first hit at d_max + 1) whose
                             // pre-Newton QEF vertex sat far off f(x) = 0
                             // (`|f(p_qef)| / (|∇f| * h) > 0.15`).
-                            to_subdivide.push((id, true));
+                            if to_subdivide_seen.insert(id) {
+                                to_subdivide.push((id, true));
+                            }
                         }
                     }
                     NodeKind::Empty {
@@ -2010,6 +2173,26 @@ impl AdaptiveOctree {
                         }
                     }
                     _ => {}
+                }
+            }
+
+            // Enqueue ambiguous Empty/Full cells targeted by clamped sharp QEFs
+            // (up to d_max) so tilted 3-plane corners and acute knife-edges are
+            // captured cleanly instead of dropped at d_base.
+            for tid in clamped_sharp_targets {
+                let tdepth = self.nodes[tid].depth;
+                if tdepth < self.d_max
+                    && matches!(
+                        self.nodes[tid].kind,
+                        NodeKind::Empty {
+                            pruned_by_interval: false
+                        } | NodeKind::Full {
+                            pruned_by_interval: false
+                        }
+                    )
+                    && to_subdivide_seen.insert(tid)
+                {
+                    to_subdivide.push((tid, false));
                 }
             }
 
@@ -2059,8 +2242,80 @@ impl AdaptiveOctree {
                     let cell_h = self.transform.cell_size(depth) as f32;
                     let near_zero = depth < self.d_max
                         && slice[0].abs() < 0.6 * cell_h;
-                    if has_opposite || near_zero {
-                        to_subdivide.push((id, true));
+                    // Also refine ambiguous Empty/Full cells below d_max that
+                    // border >= 2 sharp-crease leaves (e.g. a tilted 3-plane
+                    // corner or sharp edge poking into an empty cell whose 8
+                    // corners and 7 probes all stay outside).
+                    let near_sharp_corner = if !has_opposite
+                        && !near_zero
+                        && depth < self.d_max
+                    {
+                        let coord = self.nodes[id].coord;
+                        let step = 1i64 << (self.d_grid - depth);
+                        let base = [
+                            (coord[0] as i64) * step,
+                            (coord[1] as i64) * step,
+                            (coord[2] as i64) * step,
+                        ];
+                        const FACE6: [[i64; 3]; 6] = [
+                            [-1, 0, 0],
+                            [1, 0, 0],
+                            [0, -1, 0],
+                            [0, 1, 0],
+                            [0, 0, -1],
+                            [0, 0, 1],
+                        ];
+                        let mut sharp_nbs = 0usize;
+                        for off in FACE6 {
+                            let s = [
+                                base[0]
+                                    + if off[0] < 0 {
+                                        -1
+                                    } else if off[0] > 0 {
+                                        step
+                                    } else {
+                                        step / 2
+                                    },
+                                base[1]
+                                    + if off[1] < 0 {
+                                        -1
+                                    } else if off[1] > 0 {
+                                        step
+                                    } else {
+                                        step / 2
+                                    },
+                                base[2]
+                                    + if off[2] < 0 {
+                                        -1
+                                    } else if off[2] > 0 {
+                                        step
+                                    } else {
+                                        step / 2
+                                    },
+                            ];
+                            if let Some(nb) = self.find_leaf_at_grid(s) {
+                                if let NodeKind::Leaf(nl) = &self.nodes[nb].kind
+                                {
+                                    if nl.sheets.iter().any(|sh| {
+                                        sh.qef_rank >= 2
+                                            && sh.min_normal_dot <= 0.906_307_787
+                                    }) {
+                                        sharp_nbs += 1;
+                                        if sharp_nbs >= 2 {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        sharp_nbs >= 2
+                    } else {
+                        false
+                    };
+                    if (has_opposite || near_zero || near_sharp_corner)
+                        && to_subdivide_seen.insert(id)
+                    {
+                        to_subdivide.push((id, !near_sharp_corner));
                     }
                 }
             }

@@ -152,6 +152,7 @@ fn compute_demand_face_vertex<F: Function + RenderHints + Clone>(
     fkey: FaceCenterKey,
     ek_a: EdgeKey,
     ek_b: EdgeKey,
+    allow_midpoint_fallback: bool,
     feval: &mut FieldEval<'_, F>,
 ) -> Option<[f32; 3]> {
     let (e0, e1) = if ek_a <= ek_b {
@@ -228,10 +229,11 @@ fn compute_demand_face_vertex<F: Function + RenderHints + Clone>(
                     + (g.dy as f64).powi(2)
                     + (g.dz as f64).powi(2))
                 .sqrt();
+                let max_err = if allow_midpoint_fallback { 0.05 } else { 0.002 };
                 if g.v.is_finite()
                     && gn.is_finite()
                     && gn > 1e-12
-                    && (g.v as f64).abs() / (gn * canon_h) < 0.05
+                    && (g.v as f64).abs() / (gn * canon_h) < max_err
                 {
                     chosen = Some([us, vs]);
                 }
@@ -240,7 +242,7 @@ fn compute_demand_face_vertex<F: Function + RenderHints + Clone>(
     }
 
     // 2. Fallback: 2D damped Newton projection of chord midpoint onto f = 0.
-    if chosen.is_none() {
+    if chosen.is_none() && allow_midpoint_fallback {
         let mut cur = [
             (0.5 * (p0[0] + p1[0])).clamp(1e-4, 1.0 - 1e-4),
             (0.5 * (p0[1] + p1[1])).clamp(1e-4, 1.0 - 1e-4),
@@ -1016,9 +1018,8 @@ pub(crate) fn extract_and_audit<F: Function + RenderHints + Clone>(
         for f in 0..6usize {
             let fkey = octree.face_center_key(node.depth, node.coord, f);
             f_split.insert(fkey);
-            if split_faces_2d.contains(&fkey)
-                && !face_verts_2d.contains_key(&fkey)
-            {
+            if !face_verts_2d.contains_key(&fkey) {
+                let is_demand = split_faces_2d.contains(&fkey);
                 let segs = face_segments(
                     octree,
                     node.depth,
@@ -1031,10 +1032,43 @@ pub(crate) fn extract_and_audit<F: Function + RenderHints + Clone>(
                         octree.edge_key(node.depth, node.coord, segs[0].0);
                     let ek_b =
                         octree.edge_key(node.depth, node.coord, segs[0].1);
-                    if let Some(pf) = compute_demand_face_vertex(
-                        octree, fkey, ek_a, ek_b, feval,
-                    ) {
-                        face_verts_2d.insert(fkey, pf);
+                    // On any split face crossed by a non-acute sharp crease
+                    // (edge normals differing by 25°..120°), insert the exact
+                    // 2D tangent-line crease vertex `p_F` automatically so
+                    // cell-contained triangles lie cleanly on each plane
+                    // instead of bridging across the crease as bevel notches.
+                    // Acute < 60° knife-edges (`dot <= -0.5`) are excluded so
+                    // ill-conditioned 2D near-antiparallel intersections do not
+                    // invert tiny face triangles.
+                    let is_sharp_face = if is_demand {
+                        true
+                    } else if let (Some(ec_a), Some(ec_b)) =
+                        (octree.edges.get(&ek_a), octree.edges.get(&ek_b))
+                    {
+                        let na = ec_a.normal;
+                        let nb = ec_b.normal;
+                        let la = (na[0] * na[0] + na[1] * na[1] + na[2] * na[2])
+                            .sqrt();
+                        let lb = (nb[0] * nb[0] + nb[1] * nb[1] + nb[2] * nb[2])
+                            .sqrt();
+                        if la > 1e-6 && lb > 1e-6 {
+                            let d = (na[0] * nb[0]
+                                + na[1] * nb[1]
+                                + na[2] * nb[2])
+                                / (la * lb);
+                            d > -0.5 && d < 0.906_307_787
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if is_sharp_face {
+                        if let Some(pf) = compute_demand_face_vertex(
+                            octree, fkey, ek_a, ek_b, is_demand, feval,
+                        ) {
+                            face_verts_2d.insert(fkey, pf);
+                        }
                     }
                 }
             }
@@ -1230,6 +1264,8 @@ pub(crate) fn extract_and_audit<F: Function + RenderHints + Clone>(
                 emit_clean_quad(
                     vs,
                     owners,
+                    &octree.transform,
+                    feval,
                     &mut mesh,
                     &mut tri_owners,
                     &mut tri_face_key,
@@ -1485,11 +1521,15 @@ fn shared_quad_face_key(
 
 /// Emits a clean DC quad `[v0, v1, v2, v3]` (or a single triangle when two
 /// adjacent corners collapse across a 2:1 transition), choosing the diagonal
-/// that is non-degenerate in `f32`, non-folded, and minimizes total area
-/// (preferring shorter/better-conditioned diagonals).
-fn emit_clean_quad(
+/// that is non-degenerate in `f32`, non-folded, aligns with the analytical
+/// implicit surface across sharp creases (avoiding bevel chord shortcuts), and
+/// minimizes total area on flat/smooth quads.
+#[allow(clippy::too_many_arguments)]
+fn emit_clean_quad<F: Function + RenderHints + Clone>(
     vs: [usize; 4],
     owners: ArrayVec<usize, 4>,
+    transform: &IsotropicTransform,
+    feval: &mut FieldEval<'_, F>,
     mesh: &mut Mesh,
     tri_owners: &mut Vec<ArrayVec<usize, 4>>,
     tri_face_key: &mut Vec<Option<FaceCenterKey>>,
@@ -1572,6 +1612,116 @@ fn emit_clean_quad(
     let cos0 = min_cos(n0a, n0b);
     let cos1 = min_cos(n1a, n1b);
 
+    // On folded quads (either candidate diagonal has dihedral >= 18°), check
+    // both candidate triangulations against the exact implicit field `(f, ∇f)`
+    // at their diagonal midpoints and triangle centroids so sharp creases pick
+    // the on-crease diagonal instead of a smaller-area bevel chord shortcut.
+    let unit_dot = |a: Vector3<f32>, b: Vector3<f32>| -> f32 {
+        let la = a.norm();
+        let lb = b.norm();
+        if la > 0.0 && lb > 0.0 {
+            a.dot(&b) / (la * lb)
+        } else {
+            -1.0
+        }
+    };
+    let field_diag1 = if diag0_ok
+        && diag1_ok
+        && fold0_ok
+        && fold1_ok
+        && (unit_dot(n0a, n0b) < 0.95 || unit_dot(n1a, n1b) < 0.95)
+    {
+        let p64 = p.map(|q| [q[0] as f64, q[1] as f64, q[2] as f64]);
+        let mid = |a: [f64; 3], b: [f64; 3]| {
+            [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])]
+        };
+        let cent = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+            [
+                (a[0] + b[0] + c[0]) / 3.0,
+                (a[1] + b[1] + c[1]) / 3.0,
+                (a[2] + b[2] + c[2]) / 3.0,
+            ]
+        };
+        let pts = [
+            mid(p64[0], p64[2]),
+            cent(p64[0], p64[1], p64[2]),
+            cent(p64[0], p64[2], p64[3]),
+            mid(p64[1], p64[3]),
+            cent(p64[0], p64[1], p64[3]),
+            cent(p64[1], p64[2], p64[3]),
+        ];
+        let mut xs = [0.0f32; 6];
+        let mut ys = [0.0f32; 6];
+        let mut zs = [0.0f32; 6];
+        for i in 0..6 {
+            let cc = transform.world_to_canon(pts[i]);
+            xs[i] = cc[0];
+            ys[i] = cc[1];
+            zs[i] = cc[2];
+        }
+        let grads = feval.eval_grads(&xs, &ys, &zs);
+        let sign = if reflected { -1.0f64 } else { 1.0f64 };
+        let eval_tri = |nv: Vector3<f32>, g: fidget_core::types::Grad| -> Option<f64> {
+            let nl = (nv.x as f64).hypot(nv.y as f64).hypot(nv.z as f64);
+            if !(nl > 0.0) || !g.dx.is_finite() || !g.dy.is_finite() || !g.dz.is_finite() {
+                return None;
+            }
+            let gw = transform.canon_grad_to_world([g.dx, g.dy, g.dz]);
+            let gn = (gw[0] * gw[0] + gw[1] * gw[1] + gw[2] * gw[2]).sqrt();
+            if !(gn > 1e-6) || !gn.is_finite() {
+                return None;
+            }
+            Some(
+                sign * ((nv.x as f64) * gw[0]
+                    + (nv.y as f64) * gw[1]
+                    + (nv.z as f64) * gw[2])
+                    / (nl * gn),
+            )
+        };
+        let eval_mid_err = |g: fidget_core::types::Grad| -> f64 {
+            if !g.v.is_finite() || !g.dx.is_finite() || !g.dy.is_finite() || !g.dz.is_finite() {
+                return 0.0;
+            }
+            let gw = transform.canon_grad_to_world([g.dx, g.dy, g.dz]);
+            let gn = (gw[0] * gw[0] + gw[1] * gw[1] + gw[2] * gw[2]).sqrt();
+            if gn > 1e-6 && gn.is_finite() {
+                (g.v as f64).abs() / gn
+            } else {
+                0.0
+            }
+        };
+        if let (Some(d0a), Some(d0b), Some(d1a), Some(d1b)) = (
+            eval_tri(n0a, grads[1]),
+            eval_tri(n0b, grads[2]),
+            eval_tri(n1a, grads[4]),
+            eval_tri(n1b, grads[5]),
+        ) {
+            let inv0 = usize::from(d0a <= 1e-3) + usize::from(d0b <= 1e-3);
+            let inv1 = usize::from(d1a <= 1e-3) + usize::from(d1b <= 1e-3);
+            let min0 = d0a.min(d0b);
+            let min1 = d1a.min(d1b);
+            let err0 = eval_mid_err(grads[0]);
+            let err1 = eval_mid_err(grads[3]);
+            if inv1 != inv0 {
+                Some(inv1 < inv0)
+            } else if min1 > min0 + 0.05 {
+                Some(true)
+            } else if min0 > min1 + 0.05 {
+                Some(false)
+            } else if err1 + 1e-4 < err0 * 0.5 {
+                Some(true)
+            } else if err0 + 1e-4 < err1 * 0.5 {
+                Some(false)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let use_diag1 = if diag1_ok && !diag0_ok {
         true
     } else if diag0_ok && !diag1_ok {
@@ -1580,6 +1730,8 @@ fn emit_clean_quad(
         true
     } else if fold0_ok && !fold1_ok {
         false
+    } else if let Some(choice) = field_diag1 {
+        choice
     } else if cos0 < 0.5 && cos1 > cos0 + 0.15 {
         true
     } else if cos1 < 0.5 && cos0 > cos1 + 0.15 {
@@ -1709,6 +1861,10 @@ fn find_sdf_normal_defects<F: Function + RenderHints + Clone>(
     let mut xs = Vec::with_capacity(CHUNK);
     let mut ys = Vec::with_capacity(CHUNK);
     let mut zs = Vec::with_capacity(CHUNK);
+    let mut xs32 = Vec::with_capacity(CHUNK);
+    let mut ys32 = Vec::with_capacity(CHUNK);
+    let mut zs32 = Vec::with_capacity(CHUNK);
+    let mut diff32 = Vec::with_capacity(CHUNK);
     let mut normals = Vec::with_capacity(CHUNK);
 
     for start in (0..tris.len()).step_by(CHUNK) {
@@ -1716,24 +1872,36 @@ fn find_sdf_normal_defects<F: Function + RenderHints + Clone>(
         xs.clear();
         ys.clear();
         zs.clear();
+        xs32.clear();
+        ys32.clear();
+        zs32.clear();
+        diff32.clear();
         normals.clear();
-        for tri in &tris[start..end] {
+        for (off, tri) in tris[start..end].iter().enumerate() {
             let va = verts[tri.x];
             let vb = verts[tri.y];
             let vc = verts[tri.z];
             let a = [va.x as f64, va.y as f64, va.z as f64];
             let b = [vb.x as f64, vb.y as f64, vb.z as f64];
             let c = [vc.x as f64, vc.y as f64, vc.z as f64];
-            let cent = [
-                (a[0] + b[0] + c[0]) / 3.0,
-                (a[1] + b[1] + c[1]) / 3.0,
-                (a[2] + b[2] + c[2]) / 3.0,
-            ];
-            let cc = transform.world_to_canon(cent);
-            xs.push(cc[0]);
-            ys.push(cc[1]);
-            zs.push(cc[2]);
-
+            let cx64 = ((a[0] + b[0] + c[0]) / 3.0) as f32;
+            let cy64 = ((a[1] + b[1] + c[1]) / 3.0) as f32;
+            let cz64 = ((a[2] + b[2] + c[2]) / 3.0) as f32;
+            xs.push(cx64);
+            ys.push(cy64);
+            zs.push(cz64);
+            let cx32 = (va.x + vb.x + vc.x) / 3.0;
+            let cy32 = (va.y + vb.y + vc.y) / 3.0;
+            let cz32 = (va.z + vb.z + vc.z) / 3.0;
+            if cx32.to_bits() != cx64.to_bits()
+                || cy32.to_bits() != cy64.to_bits()
+                || cz32.to_bits() != cz64.to_bits()
+            {
+                xs32.push(cx32);
+                ys32.push(cy32);
+                zs32.push(cz32);
+                diff32.push(off);
+            }
             let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
             normals.push([
@@ -1743,12 +1911,13 @@ fn find_sdf_normal_defects<F: Function + RenderHints + Clone>(
             ]);
         }
 
-        let grads = feval.eval_grads(&xs, &ys, &zs);
+        let grads = feval.eval_grads_world(&xs, &ys, &zs);
+        let mut is_inv_chunk = vec![false; end - start];
         for (off, (n, g)) in normals.iter().zip(grads.iter()).enumerate() {
             if !g.dx.is_finite() || !g.dy.is_finite() || !g.dz.is_finite() {
                 continue;
             }
-            let gw = transform.canon_grad_to_world([g.dx, g.dy, g.dz]);
+            let gw = [g.dx as f64, g.dy as f64, g.dz as f64];
             let gnorm = (gw[0] * gw[0] + gw[1] * gw[1] + gw[2] * gw[2]).sqrt();
             if !(gnorm > 1e-6) || !gnorm.is_finite() {
                 continue;
@@ -1762,6 +1931,7 @@ fn find_sdf_normal_defects<F: Function + RenderHints + Clone>(
                 0.0
             };
             if !(dot_unit > 1e-3) {
+                is_inv_chunk[off] = true;
                 inverted.push(start + off);
             } else if dot_unit < SMOOTH_TILT_COS {
                 let ti = start + off;
@@ -1778,6 +1948,38 @@ fn find_sdf_normal_defects<F: Function + RenderHints + Clone>(
                 });
                 if owners_smooth {
                     steep_cands.push((ti, gu));
+                }
+            }
+        }
+        // Also check f32-rounded centroids when they differ by 1 ULP from f64
+        // centroids so razor-thin acute knife-edge triangles never straddle
+        // the medial axis across f32 vs f64 downstream evaluators.
+        if !diff32.is_empty() {
+            let grads32 = feval.eval_grads_world(&xs32, &ys32, &zs32);
+            for (&off, g) in diff32.iter().zip(grads32.iter()) {
+                if is_inv_chunk[off]
+                    || !g.dx.is_finite()
+                    || !g.dy.is_finite()
+                    || !g.dz.is_finite()
+                {
+                    continue;
+                }
+                let gw = [g.dx as f64, g.dy as f64, g.dz as f64];
+                let gnorm =
+                    (gw[0] * gw[0] + gw[1] * gw[1] + gw[2] * gw[2]).sqrt();
+                if !(gnorm > 1e-6) || !gnorm.is_finite() {
+                    continue;
+                }
+                let n = normals[off];
+                let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                let dot_unit = if nl > 0.0 && nl.is_finite() {
+                    (n[0] * gw[0] + n[1] * gw[1] + n[2] * gw[2]) / (nl * gnorm)
+                } else {
+                    0.0
+                };
+                if !(dot_unit > 1e-3) {
+                    is_inv_chunk[off] = true;
+                    inverted.push(start + off);
                 }
             }
         }
@@ -2168,7 +2370,7 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
             let sidx = sheet_idx as usize;
             let is_smooth_sheet =
                 leaf.sheets[sidx].min_normal_dot >= SMOOTH_SHEET_NORMAL_COS;
-            let canon_h = 2.0 / ((1u64 << depth) as f64);
+            let world_h = octree.transform.cell_size(depth);
 
             // Gather boundary loops & current sheet positions for exact
             // intra-cell non-crossing certification (`cell_cones_valid`).
@@ -2326,9 +2528,9 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                     }
 
                     let mut cand_norms = ArrayVec::<[f64; 3], 32>::new();
-                    let mut xs = ArrayVec::<f32, 33>::new();
-                    let mut ys = ArrayVec::<f32, 33>::new();
-                    let mut zs = ArrayVec::<f32, 33>::new();
+                    let mut xs = ArrayVec::<f32, 65>::new();
+                    let mut ys = ArrayVec::<f32, 65>::new();
+                    let mut zs = ArrayVec::<f32, 65>::new();
 
                     for info in &cone_infos {
                         let (a, b, c) = match info.v_slot {
@@ -2338,29 +2540,32 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                         };
                         let n = tri_unit_normal_f32(a, b, c)?;
                         cand_norms.push(n);
-                        let cent = [
-                            (a[0] as f64 + b[0] as f64 + c[0] as f64) / 3.0,
-                            (a[1] as f64 + b[1] as f64 + c[1] as f64) / 3.0,
-                            (a[2] as f64 + b[2] as f64 + c[2] as f64) / 3.0,
-                        ];
-                        let cc = octree.transform.world_to_canon(cent);
-                        xs.push(cc[0]);
-                        ys.push(cc[1]);
-                        zs.push(cc[2]);
+                        xs.push(((a[0] as f64 + b[0] as f64 + c[0] as f64) / 3.0) as f32);
+                        ys.push(((a[1] as f64 + b[1] as f64 + c[1] as f64) / 3.0) as f32);
+                        zs.push(((a[2] as f64 + b[2] as f64 + c[2] as f64) / 3.0) as f32);
+                    }
+                    // Also evaluate f32-rounded centroids in the same batch so
+                    // acute knife-edge triangles stay aligned under both f64
+                    // and f32 centroid evaluators.
+                    for info in &cone_infos {
+                        let (a, b, c) = match info.v_slot {
+                            0 => (p_f32, info.other_a, info.other_b),
+                            1 => (info.other_b, p_f32, info.other_a),
+                            _ => (info.other_a, info.other_b, p_f32),
+                        };
+                        xs.push((a[0] + b[0] + c[0]) / 3.0);
+                        ys.push((a[1] + b[1] + c[1]) / 3.0);
+                        zs.push((a[2] + b[2] + c[2]) / 3.0);
                     }
                     // Append the candidate vertex itself so we measure |f(v)|
-                    // in the exact same batched gradient call.
-                    let vc = octree.transform.world_to_canon([
-                        p_f32[0] as f64,
-                        p_f32[1] as f64,
-                        p_f32[2] as f64,
-                    ]);
-                    xs.push(vc[0]);
-                    ys.push(vc[1]);
-                    zs.push(vc[2]);
+                    // in the exact same batched world-space gradient call.
+                    xs.push(p_f32[0]);
+                    ys.push(p_f32[1]);
+                    zs.push(p_f32[2]);
 
-                    let grads = feval.eval_grads(&xs, &ys, &zs);
-                    let gv = grads[cand_norms.len()];
+                    let grads = feval.eval_grads_world(&xs, &ys, &zs);
+                    let m = cand_norms.len();
+                    let gv = grads[2 * m];
                     let gv_norm = ((gv.dx as f64).powi(2)
                         + (gv.dy as f64).powi(2)
                         + (gv.dz as f64).powi(2))
@@ -2369,7 +2574,7 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                         && gv_norm.is_finite()
                         && gv_norm > 1e-12
                     {
-                        (gv.v as f64).abs() / (gv_norm * canon_h)
+                        (gv.v as f64).abs() / (gv_norm * world_h)
                     } else {
                         0.0
                     };
@@ -2377,32 +2582,39 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                     let mut n_inv = 0usize;
                     let mut n_smooth_tilt = 0usize;
                     let mut min_sdf_cos = 1.0f64;
-                    for (n, g) in cand_norms.iter().zip(grads.iter()) {
-                        if !g.dx.is_finite()
-                            || !g.dy.is_finite()
-                            || !g.dz.is_finite()
-                        {
-                            continue;
-                        }
-                        let gw = octree
-                            .transform
-                            .canon_grad_to_world([g.dx, g.dy, g.dz]);
-                        let gnorm =
-                            (gw[0] * gw[0] + gw[1] * gw[1] + gw[2] * gw[2])
+                    for (idx, n) in cand_norms.iter().enumerate() {
+                        let mut worst_dot = 2.0f64;
+                        for &g in &[grads[idx], grads[m + idx]] {
+                            if !g.dx.is_finite()
+                                || !g.dy.is_finite()
+                                || !g.dz.is_finite()
+                            {
+                                continue;
+                            }
+                            let gw = [g.dx as f64, g.dy as f64, g.dz as f64];
+                            let gnorm = (gw[0] * gw[0]
+                                + gw[1] * gw[1]
+                                + gw[2] * gw[2])
                                 .sqrt();
-                        if !(gnorm > 1e-6) || !gnorm.is_finite() {
+                            if !(gnorm > 1e-6) || !gnorm.is_finite() {
+                                continue;
+                            }
+                            let dot_u = (n[0] * gw[0]
+                                + n[1] * gw[1]
+                                + n[2] * gw[2])
+                                / gnorm;
+                            worst_dot = worst_dot.min(dot_u);
+                        }
+                        if worst_dot > 1.5 {
                             continue;
                         }
-                        let dot_u =
-                            (n[0] * gw[0] + n[1] * gw[1] + n[2] * gw[2])
-                                / gnorm;
-                        if !(dot_u > 1e-3) {
+                        if !(worst_dot > 1e-3) {
                             n_inv += 1;
-                        } else if is_smooth_sheet && dot_u < SMOOTH_TILT_COS {
+                        } else if is_smooth_sheet && worst_dot < SMOOTH_TILT_COS {
                             n_smooth_tilt += 1;
                         }
-                        if dot_u < min_sdf_cos {
-                            min_sdf_cos = dot_u;
+                        if worst_dot < min_sdf_cos {
+                            min_sdf_cos = worst_dot;
                         }
                     }
 
@@ -2947,9 +3159,9 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                     }
 
                     let mut cand_norms = ArrayVec::<[f64; 3], 8>::new();
-                    let mut xs = ArrayVec::<f32, 9>::new();
-                    let mut ys = ArrayVec::<f32, 9>::new();
-                    let mut zs = ArrayVec::<f32, 9>::new();
+                    let mut xs = ArrayVec::<f32, 17>::new();
+                    let mut ys = ArrayVec::<f32, 17>::new();
+                    let mut zs = ArrayVec::<f32, 17>::new();
                     for info in &ft_infos {
                         let (a, b, c) = match info.v_slot {
                             0 => (pf, info.other_a, info.other_b),
@@ -2958,68 +3170,78 @@ fn optimize_flagged_cells_for_folds<F: Function + RenderHints + Clone>(
                         };
                         let n = tri_unit_normal_f32(a, b, c)?;
                         cand_norms.push(n);
-                        let cent = [
-                            (a[0] as f64 + b[0] as f64 + c[0] as f64) / 3.0,
-                            (a[1] as f64 + b[1] as f64 + c[1] as f64) / 3.0,
-                            (a[2] as f64 + b[2] as f64 + c[2] as f64) / 3.0,
-                        ];
-                        let cc = octree.transform.world_to_canon(cent);
-                        xs.push(cc[0]);
-                        ys.push(cc[1]);
-                        zs.push(cc[2]);
+                        xs.push(((a[0] as f64 + b[0] as f64 + c[0] as f64) / 3.0) as f32);
+                        ys.push(((a[1] as f64 + b[1] as f64 + c[1] as f64) / 3.0) as f32);
+                        zs.push(((a[2] as f64 + b[2] as f64 + c[2] as f64) / 3.0) as f32);
                     }
-                    let pfc = octree.transform.world_to_canon([
-                        pf[0] as f64,
-                        pf[1] as f64,
-                        pf[2] as f64,
-                    ]);
-                    xs.push(pfc[0]);
-                    ys.push(pfc[1]);
-                    zs.push(pfc[2]);
+                    for info in &ft_infos {
+                        let (a, b, c) = match info.v_slot {
+                            0 => (pf, info.other_a, info.other_b),
+                            1 => (info.other_b, pf, info.other_a),
+                            _ => (info.other_a, info.other_b, pf),
+                        };
+                        xs.push((a[0] + b[0] + c[0]) / 3.0);
+                        ys.push((a[1] + b[1] + c[1]) / 3.0);
+                        zs.push((a[2] + b[2] + c[2]) / 3.0);
+                    }
+                    xs.push(pf[0]);
+                    ys.push(pf[1]);
+                    zs.push(pf[2]);
 
-                    let grads = feval.eval_grads(&xs, &ys, &zs);
-                    let gpf = grads[cand_norms.len()];
+                    let grads = feval.eval_grads_world(&xs, &ys, &zs);
+                    let m = cand_norms.len();
+                    let gpf = grads[2 * m];
                     let gpf_norm = ((gpf.dx as f64).powi(2)
                         + (gpf.dy as f64).powi(2)
                         + (gpf.dz as f64).powi(2))
                     .sqrt();
-                    let face_canon_h = 2.0 / ((1u64 << fkey.depth) as f64);
+                    let face_world_h = octree.transform.cell_size(fkey.depth);
                     let surf_err_pf = if gpf.v.is_finite()
                         && gpf_norm.is_finite()
                         && gpf_norm > 1e-12
                     {
-                        (gpf.v as f64).abs() / (gpf_norm * face_canon_h)
+                        (gpf.v as f64).abs() / (gpf_norm * face_world_h)
                     } else {
                         0.0
                     };
                     let mut n_inv = 0usize;
                     let mut n_smooth_tilt = 0usize;
                     let mut min_sdf_cos = 1.0f64;
-                    for (n, g) in cand_norms.iter().zip(grads.iter()) {
-                        if !g.dx.is_finite()
-                            || !g.dy.is_finite()
-                            || !g.dz.is_finite()
-                        {
-                            continue;
-                        }
-                        let gw = octree
-                            .transform
-                            .canon_grad_to_world([g.dx, g.dy, g.dz]);
-                        let gn =
-                            (gw[0] * gw[0] + gw[1] * gw[1] + gw[2] * gw[2])
+                    for (idx, n) in cand_norms.iter().enumerate() {
+                        let mut worst_dot = 2.0f64;
+                        for &g in &[grads[idx], grads[m + idx]] {
+                            if !g.dx.is_finite()
+                                || !g.dy.is_finite()
+                                || !g.dz.is_finite()
+                            {
+                                continue;
+                            }
+                            let gw = [g.dx as f64, g.dy as f64, g.dz as f64];
+                            let gn = (gw[0] * gw[0]
+                                + gw[1] * gw[1]
+                                + gw[2] * gw[2])
                                 .sqrt();
-                        if !(gn > 1e-6) || !gn.is_finite() {
+                            if !(gn > 1e-6) || !gn.is_finite() {
+                                continue;
+                            }
+                            let du = (n[0] * gw[0]
+                                + n[1] * gw[1]
+                                + n[2] * gw[2])
+                                / gn;
+                            worst_dot = worst_dot.min(du);
+                        }
+                        if worst_dot > 1.5 {
                             continue;
                         }
-                        let du =
-                            (n[0] * gw[0] + n[1] * gw[1] + n[2] * gw[2]) / gn;
-                        if !(du > 1e-3) {
+                        if !(worst_dot > 1e-3) {
                             n_inv += 1;
-                        } else if face_owners_smooth && du < SMOOTH_TILT_COS {
+                        } else if face_owners_smooth
+                            && worst_dot < SMOOTH_TILT_COS
+                        {
                             n_smooth_tilt += 1;
                         }
-                        if du < min_sdf_cos {
-                            min_sdf_cos = du;
+                        if worst_dot < min_sdf_cos {
+                            min_sdf_cos = worst_dot;
                         }
                     }
 
