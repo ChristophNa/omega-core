@@ -208,7 +208,8 @@ func WithTargetEdgeLength(mm float64) Option {
 }
 
 // WithRemeshAdaptive enables or disables curvature-adaptive target edge sizing
-// L(x) for "certified-mdc" Stage 3 remeshing. Ignored by other algorithms.
+// L(x) for "certified-mdc" Stage 3 remeshing (defaults to false, i.e. uniform
+// edge length, when unset). Ignored by other algorithms.
 func WithRemeshAdaptive(adaptive bool) Option {
 	return func(o *options) {
 		v := adaptive

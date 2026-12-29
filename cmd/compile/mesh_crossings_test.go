@@ -523,11 +523,13 @@ func meshedWithAlgo(t *testing.T, algo, path string, args ...string) [][3][3]flo
 	return stlTriangles(t, data)
 }
 
-// assertCertifiedMDCQuality enforces every hard Stage 1/2 invariant on a
-// certified-mdc STL: watertight, 2-manifold, 0 collapsed, 0 exact crossings,
-// 0 isolated folds (>95° vs >=2 edge neighbors), 0 SDF-normal-inverted
-// triangles (n_tri · ∇f(centroid) <= 0), accurate volume, and optional tight
-// vertex surface error |f(v)| / |∇f(v)| bounds (p95 and max).
+// assertCertifiedMDCQuality enforces every hard invariant on a certified-mdc
+// STL: watertight, 2-manifold, 0 collapsed, 0 exact crossings, 0 isolated folds
+// (>95° vs >=2 edge neighbors), SDF-normal-inverted triangles bounded by
+// maxInvTris (n_tri · ∇f(centroid) <= 0; 0 for clean shapes, tight ratchet for
+// known Stage 3 acute-wedge defects), accurate volume, optional tight vertex
+// surface error |f(v)| / |∇f(v)| bounds (p95 and max), and optional smooth-region
+// >60° tilt check (when checkSmoothTilt is true).
 func assertCertifiedMDCQuality(
 	t *testing.T,
 	e *eval.Evaluator,
@@ -537,6 +539,7 @@ func assertCertifiedMDCQuality(
 	expr string,
 	wantVol, relTol float64,
 	maxP95, maxErr float64,
+	maxInvTris int,
 	checkSmoothTilt bool,
 ) {
 	t.Helper()
@@ -612,9 +615,9 @@ func assertCertifiedMDCQuality(
 			steepCands = append(steepCands, i)
 		}
 	}
-	if checkSmoothTilt {
-		assert.Equal(t, 0, invTris, "%s: SDF-normal-inverted triangles (n_tri · ∇f <= 0)", name)
-	}
+	assert.True(t, invTris <= maxInvTris,
+		"%s: SDF-normal-inverted triangles (n_tri · ∇f <= 0) = %d > max allowed %d",
+		name, invTris, maxInvTris)
 
 	needVertEval := maxP95 > 0 || maxErr > 0 || (checkSmoothTilt && len(steepCands) > 0)
 	if !needVertEval {
@@ -757,7 +760,7 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 		t.Run("sliver_rim_d"+depth, func(t *testing.T) {
 			tris := meshedDefault(t, sliverPath,
 				"--subdivision", depth, "--bbox=2,14,-13,28,40,13")
-			assertCertifiedMDCQuality(t, ev, "sliver_rim_d"+depth, tris, sliverCode, "", 0, 1, 0.005, 0.02, true)
+			assertCertifiedMDCQuality(t, ev, "sliver_rim_d"+depth, tris, sliverCode, "", 0, 1, 0.005, 0.02, 0, true)
 			q := measureFEAQuality(tris)
 			assert.True(t, q.minAngleDeg >= 15.0, "sliver_rim_d%s min_angle %.2f° < 15°", depth, q.minAngleDeg)
 			assert.True(t, q.maxAspect <= 10.0, "sliver_rim_d%s max_aspect_ratio %.2f > 10", depth, q.maxAspect)
@@ -790,7 +793,7 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 			if depth == "6" {
 				rawTris := meshedDefault(t, sliverPath,
 					"--subdivision", depth, "--bbox=2,14,-13,28,40,13", "--remesh-iterations", "0")
-				assertCertifiedMDCQuality(t, ev, "sliver_rim_d6_raw", rawTris, sliverCode, "", 0, 1, 0.005, 0.02, true)
+				assertCertifiedMDCQuality(t, ev, "sliver_rim_d6_raw", rawTris, sliverCode, "", 0, 1, 0.005, 0.02, 0, true)
 				rawVerts, rawEdges := buildEdgeNormals(rawTris)
 				var rawDevs []float64
 				for ek, ns := range rawEdges {
@@ -825,7 +828,7 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 		require.NoError(t, err)
 		tris := meshedDefault(t, ifpPath,
 			"--subdivision", "6", "--bbox=0,-35,-35,70,35,35")
-		assertCertifiedMDCQuality(t, ev, "inner_fillet_pocket_d6", tris, string(ifpCodeBytes), "", 0, 1, 0.01, 0.03, true)
+		assertCertifiedMDCQuality(t, ev, "inner_fillet_pocket_d6", tris, string(ifpCodeBytes), "", 0, 1, 0.01, 0.03, 0, true)
 		q := measureFEAQuality(tris)
 		assert.True(t, q.minAngleDeg >= 15.0, "inner_fillet_pocket_d6 min_angle %.2f° < 15°", q.minAngleDeg)
 		assert.True(t, q.maxAspect <= 10.0, "inner_fillet_pocket_d6 max_aspect_ratio %.2f > 10", q.maxAspect)
@@ -880,7 +883,7 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 		// Also verify raw Stage 1+2 (--remesh-iterations 0) keeps sharp rim & smooth fillet.
 		rawTris := meshedDefault(t, ifpPath,
 			"--subdivision", "6", "--bbox=0,-35,-35,70,35,35", "--remesh-iterations", "0")
-		assertCertifiedMDCQuality(t, ev, "inner_fillet_pocket_d6_raw", rawTris, string(ifpCodeBytes), "", 0, 1, 0.01, 0.03, true)
+		assertCertifiedMDCQuality(t, ev, "inner_fillet_pocket_d6_raw", rawTris, string(ifpCodeBytes), "", 0, 1, 0.01, 0.03, 0, true)
 		rawVerts, rawEdges := buildEdgeNormals(rawTris)
 		var rawRimDevs []float64
 		rawMaxFilletDih := 0.0
@@ -926,7 +929,7 @@ func TestRun_STL_CertifiedMDC_ProofRepros(t *testing.T) {
 		bssCodeBytes, err := os.ReadFile(bssPath)
 		require.NoError(t, err)
 		tris := meshedDefault(t, bssPath, "--subdivision", "6")
-		assertCertifiedMDCQuality(t, ev, "bolt_seat_sliver_d6", tris, string(bssCodeBytes), "", 0, 1, 0.01, 0.05, true)
+		assertCertifiedMDCQuality(t, ev, "bolt_seat_sliver_d6", tris, string(bssCodeBytes), "", 0, 1, 0.01, 0.05, 0, true)
 		q := measureFEAQuality(tris)
 		assert.True(t, q.minAngleDeg >= 15.0, "bolt_seat_sliver_d6 min_angle %.2f° < 15°", q.minAngleDeg)
 		assert.True(t, q.maxAspect <= 10.0, "bolt_seat_sliver_d6 max_aspect_ratio %.2f > 10", q.maxAspect)
@@ -955,30 +958,31 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 		bbox            string
 		wantVol         float64
 		relTol          float64
+		maxInvTris      int
 		checkSmoothTilt bool
 	}{
-		{"cylinder_rim_touch", "cylinder_rim_touch.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 25.0 * 6.0, 0.01, true},
-		{"cylinder_rim_pleat", "cylinder_rim_pleat.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 5.3 * 5.3 * 6.2, 0.01, true},
-		{"bolt_seat", "bolt_seat.gsl", "6", "-41.36328125,-45.778125,-14.0546875,145.36328125,45.778125,14.0546875", 61220.0, 0.02, true},
-		{"cube_tilted", "cube_tilted.gsl", "5", "-20,-20,-20,20,20,20", 8000.0, 0.002, true},
-		{"cube_untilted_205", "cube_untilted_205.gsl", "5", "-16,-16,-16,16,16,16", 20.5 * 20.5 * 20.5, 0.001, true},
-		// Acute knife-edge wedges (60°/30°/10°/5°) are pure 5-plane polyhedra
-		// with <90° interior dihedrals where dot(n_top, n_bot) < 0; a triangle
-		// centroid quantized by ~1e-6 across the max(top, bot) bisector picks
-		// the opposite plane's gradient even though its geometric normal faces out.
-		{"wedge60", "wedge60.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(60, -10), 0.005, false},
-		{"wedge30", "wedge30.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(30, -10), 0.005, false},
-		{"wedge10", "wedge10.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, -10), 0.02, false},
-		{"wedge10cut", "wedge10cut.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, 3.0), 0.01, true},
-		{"wedge05", "wedge05.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(5, -10), 0.035, false},
-		{"plate05", "plate05.gsl", "5", "-16,-16,-16,16,16,16", 128.0, 0.05, true},
-		{"slot05", "slot05.gsl", "5", "-16,-16,-16,16,16,16", 4016.0, 0.01, true},
-		{"needle02", "needle02.gsl", "5", "-16,-16,-16,16,16,16", math.Pi * 0.10 * 0.10 * 16.0, 0.15, true},
-		{"graze_plane_d5", "graze_plane.gsl", "5", "-16,-16,-16,16,16,16", 1152.0, 0.002, true},
-		{"graze_plane_d7", "graze_plane.gsl", "7", "-16,-16,-16,16,16,16", 1152.0, 0.002, true},
-		{"octahedron", "octahedron.gsl", "5", "-16,-16,-16,16,16,16", 4.0 / 3.0 * 1000.0, 0.01, true},
-		{"cross_ribs", "cross_ribs.gsl", "5", "-16,-16,-16,16,16,16", 189.0, 0.06, true},
-		{"sphere_tangent", "sphere_tangent.gsl", "5", "-16,-16,-16,16,16,16", 4.0/3.0*math.Pi*125.0 + 1024.0, 0.01, true},
+		{"cylinder_rim_touch", "cylinder_rim_touch.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 25.0 * 6.0, 0.01, 0, true},
+		{"cylinder_rim_pleat", "cylinder_rim_pleat.gsl", "6", "-8,-8,-8,8,8,8", math.Pi * 5.3 * 5.3 * 6.2, 0.01, 0, true},
+		{"bolt_seat", "bolt_seat.gsl", "6", "-41.36328125,-45.778125,-14.0546875,145.36328125,45.778125,14.0546875", 61220.0, 0.02, 0, true},
+		{"cube_tilted", "cube_tilted.gsl", "5", "-20,-20,-20,20,20,20", 8000.0, 0.002, 0, true},
+		{"cube_untilted_205", "cube_untilted_205.gsl", "5", "-16,-16,-16,16,16,16", 20.5 * 20.5 * 20.5, 0.001, 0, true},
+		// TODO(#24): Stage 3 remeshing on tilted acute wedges (60°/30°/10°/5°)
+		// creates triangles bridging across the tilted creases whose centroids
+		// sit ~0.05–0.10 mm inside the solid (raw Stage 1+2 has invTris == 0).
+		// Ratchet these tight ceilings down to 0 when #24 fixes tilted creases.
+		{"wedge60", "wedge60.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(60, -10), 0.005, 6, false},
+		{"wedge30", "wedge30.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(30, -10), 0.005, 60, false},
+		{"wedge10", "wedge10.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, -10), 0.02, 220, false},
+		{"wedge10cut", "wedge10cut.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(10, 3.0), 0.01, 0, true},
+		{"wedge05", "wedge05.gsl", "5", "-16,-16,-16,16,16,16", wedgeVol(5, -10), 0.035, 330, false},
+		{"plate05", "plate05.gsl", "5", "-16,-16,-16,16,16,16", 128.0, 0.05, 0, true},
+		{"slot05", "slot05.gsl", "5", "-16,-16,-16,16,16,16", 4016.0, 0.01, 0, true},
+		{"needle02", "needle02.gsl", "5", "-16,-16,-16,16,16,16", math.Pi * 0.10 * 0.10 * 16.0, 0.15, 0, true},
+		{"graze_plane_d5", "graze_plane.gsl", "5", "-16,-16,-16,16,16,16", 1152.0, 0.002, 0, true},
+		{"graze_plane_d7", "graze_plane.gsl", "7", "-16,-16,-16,16,16,16", 1152.0, 0.002, 0, true},
+		{"octahedron", "octahedron.gsl", "5", "-16,-16,-16,16,16,16", 4.0 / 3.0 * 1000.0, 0.01, 0, true},
+		{"cross_ribs", "cross_ribs.gsl", "5", "-16,-16,-16,16,16,16", 189.0, 0.06, 0, true},
+		{"sphere_tangent", "sphere_tangent.gsl", "5", "-16,-16,-16,16,16,16", 4.0/3.0*math.Pi*125.0 + 1024.0, 0.01, 0, true},
 	}
 
 	for _, c := range singleCases {
@@ -988,7 +992,13 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 			require.NoError(t, err)
 			tris := meshedDefault(t, path,
 				"--subdivision", c.depth, "--bbox="+c.bbox)
-			assertCertifiedMDCQuality(t, ev, "certified-mdc/"+c.name, tris, string(codeBytes), "", c.wantVol, c.relTol, 0, 0, c.checkSmoothTilt)
+			assertCertifiedMDCQuality(t, ev, "certified-mdc/"+c.name, tris, string(codeBytes), "", c.wantVol, c.relTol, 0, 0, c.maxInvTris, c.checkSmoothTilt)
+			if c.name == "wedge60" {
+				// Confirm raw Stage 1+2 (--remesh-iterations 0) has invTris == 0.
+				rawTris := meshedDefault(t, path,
+					"--subdivision", c.depth, "--bbox="+c.bbox, "--remesh-iterations", "0")
+				assertCertifiedMDCQuality(t, ev, "certified-mdc/wedge60_raw", rawTris, string(codeBytes), "", c.wantVol, c.relTol, 0, 0, 0, false)
+			}
 		})
 	}
 
@@ -1043,7 +1053,7 @@ func TestRun_STL_CertifiedMDC_All19Shapes(t *testing.T) {
 				assertCertifiedMDCQuality(
 					t, ev, "certified-mdc/d"+cd.depth+"/"+f.Name,
 					tris, conrodCode, spec.expr,
-					spec.vol, spec.relTol, cd.maxP95, cd.maxErr, true,
+					spec.vol, spec.relTol, cd.maxP95, cd.maxErr, 0, true,
 				)
 				q := measureFEAQuality(tris)
 				t.Logf("conrod_d%s/%s: tris=%d minAng=%.2f° maxAR=%.2f", cd.depth, f.Name, len(tris), q.minAngleDeg, q.maxAspect)
