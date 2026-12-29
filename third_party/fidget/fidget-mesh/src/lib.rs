@@ -12,6 +12,10 @@
 //!   exact Shewchuk `orient3d` visibility-kernel vertex pullback — keeps crisp
 //!   CAD creases and smooth fillets while guaranteeing watertight, 2-manifold,
 //!   non-degenerate, self-intersection-free output.
+//! - [`remesh`]: Crossing-guarded, feature-preserving Planar-Quadric QEM
+//!   pre-pass and Botsch & Kobbelt (2004) 4-op isotropic explicit remeshing
+//!   with crease locking and analytical `f(x) = 0` / 2-plane sharp-edge
+//!   projection for homogeneous FEA-grade triangles.
 //! - [`simplex`]: the Quality-Guarded Simplex Mesher, building on Matt
 //!   Keeter's SIGGRAPH 2020 paper (*Massively Parallel Rendering of Complex
 //!   Closed-Form Implicit Surfaces*, ACM Trans. Graph. 39(4), 2020) and
@@ -53,6 +57,7 @@
 #![warn(missing_docs)]
 
 mod builder;
+pub(crate) mod bvh;
 mod cell;
 pub mod certified_mdc;
 mod codegen;
@@ -62,6 +67,7 @@ mod octree;
 mod output;
 pub(crate) mod predicates;
 mod qef;
+pub mod remesh;
 pub mod simplex;
 
 use fidget_core::render::{CancelToken, ThreadPool};
