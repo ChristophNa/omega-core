@@ -480,6 +480,11 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
 
         let is_crease = state.is_crease(u, v);
         let m0 = scale3(add3(pu64, pv64), 0.5);
+        let old_end_err = oracle
+            .surf_dist(pu64)
+            .unwrap_or(0.0)
+            .max(oracle.surf_dist(pv64).unwrap_or(0.0));
+        let proj_err_cap = max_surf_dist.max(old_end_err + 1e-4);
         let projected = if is_crease {
             crease_edge_planes(state, u, v, t0, t1).and_then(
                 |(n_a, s_a, n_b, s_b)| {
@@ -493,20 +498,32 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
                     oracle
                         .project_to_crease(m0, n_a, s_a, n_b, s_b, len, reach)
                         .filter(|&q| {
-                            d_ab >= -0.5
-                                || oracle
-                                    .surf_dist(q)
-                                    .is_some_and(|sd| sd <= max_surf_dist)
+                            oracle
+                                .surf_dist(q)
+                                .is_some_and(|sd| sd <= proj_err_cap)
                         })
                 },
             )
         } else {
-            oracle.project_to_surface(m0, max_surf_dist)
+            oracle.project_to_surface(m0, max_surf_dist).or_else(|| {
+                let chord_reach = max_surf_dist.max(0.35 * len);
+                if chord_reach > max_surf_dist {
+                    oracle
+                        .project_to_surface(m0, chord_reach)
+                        .filter(|&q| {
+                            oracle
+                                .surf_dist(q)
+                                .is_some_and(|sd| sd <= proj_err_cap)
+                        })
+                } else {
+                    None
+                }
+            })
         };
 
         // Try projected midpoint first, falling back to exact unprojected
-        // midpoint (guaranteed coplanar with t0 and t1) if projection fails
-        // a normal or crossing guard.
+        // midpoint (guaranteed coplanar with t0 and t1) only when `m0` itself
+        // does not introduce a large off-surface chord spike.
         let mut try_pts: [Option<([f32; 3], bool)>; 2] = [None, None];
         let mut n_try = 0usize;
         if let Some(p_proj) = projected {
@@ -515,7 +532,11 @@ fn split_long_edges<F: Function + RenderHints + Clone>(
             n_try += 1;
         }
         let m0_f32 = to_f32_point(m0);
-        if n_try == 0 || try_pts[0].unwrap().0 != m0_f32 {
+        let m0_ok = max_surf_dist <= 0.0
+            || oracle
+                .surf_dist(m0)
+                .is_none_or(|sd| sd <= proj_err_cap.max(1.5 * max_surf_dist));
+        if m0_ok && (n_try == 0 || try_pts[0].unwrap().0 != m0_f32) {
             try_pts[n_try] = Some((m0_f32, false));
         }
 
@@ -717,13 +738,48 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
         let is_micro = len <= (0.05 * l_edge).min(0.25 * max_surf_dist.max(1e-6))
             && matches!(fu, VertFeature::Crease | VertFeature::Corner)
             && matches!(fv, VertFeature::Crease | VertFeature::Corner);
+        // Also allow collapsing a non-crease bridge between two crease/corner
+        // vertices (at most one pinned Corner) when BOTH incident triangles
+        // are near-collinear zero-altitude slits (`< 2°` and altitude
+        // `< 0.02 * min(len, l_edge)`), eliminating duplicate collinear crease
+        // hairpins without touching real narrow lands or thin flanges.
+        let is_collinear_slit = if !is_micro
+            && !is_crease_edge
+            && matches!(fu, VertFeature::Crease | VertFeature::Corner)
+            && matches!(fv, VertFeature::Crease | VertFeature::Corner)
+            && !(fu == VertFeature::Corner && fv == VertFeature::Corner)
+        {
+            let collinear_ang = 2.0_f64.to_radians();
+            state.edge_triangles(u, v).is_some_and(|(et0, et1, _, _)| {
+                [et0, et1].iter().all(|&ti| {
+                    let t = state.tris[ti as usize];
+                    let pa = state.verts[t[0] as usize];
+                    let pb = state.verts[t[1] as usize];
+                    let pc = state.verts[t[2] as usize];
+                    tri_metrics(pa, pb, pc).is_some_and(|(_, area, _, ang)| {
+                        let max_e = dist3(to_f64_point(pa), to_f64_point(pb))
+                            .max(dist3(to_f64_point(pb), to_f64_point(pc)))
+                            .max(dist3(to_f64_point(pc), to_f64_point(pa)));
+                        let alt = if max_e > 0.0 {
+                            2.0 * area / max_e
+                        } else {
+                            0.0
+                        };
+                        ang < collinear_ang && alt < 0.02 * len.min(l_edge)
+                    })
+                })
+            })
+        } else {
+            false
+        };
 
         // Enforce corner & crease topology rules:
         // - Never collapse two pinned corners/boundaries together (except
         //   sub-tolerance micro-sliver clusters).
         // - Never collapse a non-crease edge between two non-interior vertices
-        //   (protects narrow lands / thin flanges between parallel creases).
-        if !is_micro {
+        //   (protects narrow lands / thin flanges between parallel creases,
+        //   except zero-altitude collinear crease slits).
+        if !is_micro && !is_collinear_slit {
             if matches!(fu, VertFeature::Boundary | VertFeature::Corner)
                 && matches!(fv, VertFeature::Boundary | VertFeature::Corner)
             {
@@ -754,10 +810,13 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
             let pb = state.verts[t[1] as usize];
             let pc = state.verts[t[2] as usize];
             if let Some((n, _, _, ang)) = tri_metrics(pa, pb, pc) {
-                star_planes.push((n, pa));
                 if ti == t0 || ti == t1 {
                     min_ang_removed = min_ang_removed.min(ang);
+                    if !is_collinear_slit {
+                        star_planes.push((n, pa));
+                    }
                 } else {
+                    star_planes.push((n, pa));
                     min_ang_before_u = min_ang_before_u.min(ang);
                     star_u_old.push((ti, n));
                 }
@@ -792,12 +851,22 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
 
         // Candidate collapse targets `(p_new, mode)`.
         let mut targets: [Option<([f32; 3], u8)>; 3] = [None, None, None];
-        if is_micro {
-            // Keep pinned Corner fixed when paired with a Crease vertex.
+        if is_micro || is_collinear_slit {
+            // Keep pinned Corner fixed when paired with a Crease vertex,
+            // falling back to the Crease endpoint only for ultra-tiny
+            // sub-0.001*L micro-edges where moving by nanometers is
+            // geometrically exact.
+            let ultra_micro = is_micro && len <= 0.01 * l_edge;
             if fu == VertFeature::Corner && fv != VertFeature::Corner {
                 targets[0] = Some((pu, 0));
+                if ultra_micro {
+                    targets[1] = Some((pv, 1));
+                }
             } else if fv == VertFeature::Corner && fu != VertFeature::Corner {
                 targets[0] = Some((pv, 1));
+                if ultra_micro {
+                    targets[1] = Some((pu, 0));
+                }
             } else {
                 targets[0] = Some((pu, 0));
                 targets[1] = Some((pv, 1));
@@ -951,7 +1020,6 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
             let check_v = mode != 1;
             let mut geom_ok = true;
             let mut min_ang_after = std::f64::consts::PI;
-            let mut min_rot_cos = 1.0f64;
 
             let mut validate_list = |list: &[(u32, [f64; 3])]| -> bool {
                 for &(ti, n_old) in list {
@@ -983,7 +1051,6 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
                         return false;
                     };
                     let rot_cos = dot3(n_old, n_new);
-                    min_rot_cos = min_rot_cos.min(rot_cos);
                     if rot_cos < settings.min_normal_cos {
                         let micro_ok = if is_micro && rot_cos > 0.1 {
                             let c64 = scale3(
@@ -1034,16 +1101,165 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
                 continue;
             }
 
-            if state.creates_smooth_fold(
+            let mut verified_creases: Vec<(u32, u32)> = Vec::new();
+            let mut fold_fail = state.creates_smooth_fold(
                 &cand_with_n,
                 &ignore_tris,
                 Some((v, u)),
                 &[],
-            ) {
+            );
+            if fold_fail && (is_micro || is_collinear_slit) {
+                // On acute knife-edges where an adjacent sharp edge wasn't yet
+                // tagged in `crease_edges`, allow the collapse only if every
+                // >95° edge separates two genuinely SDF-aligned CAD faces
+                // (dot(n, ∇f) >= 0.78) and creates zero isolated folds.
+                let mut cents: Vec<[f64; 3]> =
+                    Vec::with_capacity(cand_with_n.len());
+                for (c, _) in &cand_with_n {
+                    let a = to_f64_point(c.pts[0]);
+                    let b = to_f64_point(c.pts[1]);
+                    let d = to_f64_point(c.pts[2]);
+                    cents.push([
+                        (a[0] + b[0] + d[0]) / 3.0,
+                        (a[1] + b[1] + d[1]) / 3.0,
+                        (a[2] + b[2] + d[2]) / 3.0,
+                    ]);
+                }
+                let grads = oracle.eval_grads_batch(&cents);
+                let cand_aligns: Vec<f64> = cand_with_n
+                    .iter()
+                    .zip(grads.into_iter())
+                    .map(|((_, n), g_opt)| {
+                        g_opt
+                            .and_then(|(_, g)| normalize3(g))
+                            .map_or(0.0, |ug| dot3(*n, ug))
+                    })
+                    .collect();
+                verified_creases = super::heal::collect_verified_acute_creases(
+                    state,
+                    oracle,
+                    &cand_with_n,
+                    &cand_aligns,
+                    &ignore_tris,
+                    Some((v, u)),
+                );
+                let mut extra_acute = verified_creases.clone();
+                if is_micro {
+                    // For sub-tolerance micro-edge collapses on acute
+                    // knife-edges (e.g. 0.00001 mm slivers along a 10° wedge),
+                    // also whitelist any >95° edge that ALREADY existed at
+                    // >95° before the collapse (untagged knife-edge). The
+                    // `acute_deg < 2` isolated-fold check inside
+                    // `creates_smooth_fold` remains strictly enforced.
+                    let mut add_existing_acute =
+                        |list: &[(u32, [f64; 3])]| {
+                            for &(ti, n_old) in list {
+                                let t = state.tris[ti as usize];
+                                for k in 0..3 {
+                                    let a = t[k];
+                                    let b = t[(k + 1) % 3];
+                                    let Some(ot) = state.find_opposite_tri(b, a)
+                                    else {
+                                        continue;
+                                    };
+                                    if ot == t0
+                                        || ot == t1
+                                        || !state.tri_alive[ot as usize]
+                                    {
+                                        continue;
+                                    }
+                                    let ot_t = state.tris[ot as usize];
+                                    if let Some((n_opp, _, _, _)) = tri_metrics(
+                                        state.verts[ot_t[0] as usize],
+                                        state.verts[ot_t[1] as usize],
+                                        state.verts[ot_t[2] as usize],
+                                    ) {
+                                        if dot3(n_old, n_opp) < state.fold_cos {
+                                            let ma = if a == v { u } else { a };
+                                            let mb = if b == v { u } else { b };
+                                            let ek = edge_key(ma, mb);
+                                            if !extra_acute.contains(&ek) {
+                                                extra_acute.push(ek);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                    if check_u {
+                        add_existing_acute(&star_u_old);
+                    }
+                    if check_v {
+                        add_existing_acute(&star_v_old);
+                    }
+                    // Also check the two new seam edges `(u, w0)` and `(u, w1)`
+                    // created when the micro-sliver triangles `t0, t1` vanish:
+                    // if the two triangles now meeting directly across `(u, w)`
+                    // were on opposite faces of an acute knife-edge (>95°),
+                    // whitelist `(u, w)` so `creates_smooth_fold` only rejects
+                    // isolated folds (`acute_deg >= 2`).
+                    for &w in &[_w0, _w1] {
+                        let ta = state.find_opposite_tri(w, u);
+                        let tb = state.find_opposite_tri(v, w);
+                        let (ta, tb) = if ta.is_some_and(|x| x != t0 && x != t1)
+                            && tb.is_some_and(|x| x != t0 && x != t1)
+                        {
+                            (ta, tb)
+                        } else {
+                            (
+                                state.find_opposite_tri(u, w),
+                                state.find_opposite_tri(w, v),
+                            )
+                        };
+                        if let (Some(a_ti), Some(b_ti)) = (ta, tb) {
+                            if a_ti != t0
+                                && a_ti != t1
+                                && b_ti != t0
+                                && b_ti != t1
+                                && state.tri_alive[a_ti as usize]
+                                && state.tri_alive[b_ti as usize]
+                            {
+                                let ta_v = state.tris[a_ti as usize];
+                                let tb_v = state.tris[b_ti as usize];
+                                if let (
+                                    Some((na, _, _, _)),
+                                    Some((nb, _, _, _)),
+                                ) = (
+                                    tri_metrics(
+                                        state.verts[ta_v[0] as usize],
+                                        state.verts[ta_v[1] as usize],
+                                        state.verts[ta_v[2] as usize],
+                                    ),
+                                    tri_metrics(
+                                        state.verts[tb_v[0] as usize],
+                                        state.verts[tb_v[1] as usize],
+                                        state.verts[tb_v[2] as usize],
+                                    ),
+                                ) {
+                                    if dot3(na, nb) < state.fold_cos {
+                                        let ek = edge_key(u, w);
+                                        if !extra_acute.contains(&ek) {
+                                            extra_acute.push(ek);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !extra_acute.is_empty() {
+                    fold_fail = state.creates_smooth_fold(
+                        &cand_with_n,
+                        &ignore_tris,
+                        Some((v, u)),
+                        &extra_acute,
+                    );
+                }
+            }
+            if fold_fail {
                 continue;
             }
 
-            let _ = min_rot_cos;
             if !state.check_candidates_sdf_aligned(oracle, &cand_with_n, 1e-3) {
                 continue;
             }
@@ -1059,6 +1275,9 @@ fn collapse_short_edges<F: Function + RenderHints + Clone>(
             }
 
             state.commit_collapse(u, v, t0, t1, p_new, mode);
+            for ek in verified_creases {
+                state.crease_edges.insert(ek);
+            }
             collapses += 1;
             break;
         }
@@ -1133,9 +1352,16 @@ fn flip_edges<F: Function + RenderHints + Clone>(
             else {
                 continue;
             };
+            let min_ang_before = ang0.min(ang1);
             let old_dih_cos = dot3(n0, n1);
-            // Never flip across a sharp dihedral even if untagged.
-            if old_dih_cos < cos_crease {
+            let collinear_cap = mode == 1
+                && min_ang_before < 2.0_f64.to_radians()
+                && ang0.max(ang1) >= 10.0_f64.to_radians();
+            // Never flip across a sharp dihedral even if untagged (except when
+            // rescuing a near-collinear < 2° cap triangle whose noisy normal
+            // disagrees with its healthy neighbor; the flipped pair is still
+            // strictly checked against the healthy normal and analytical ∇f).
+            if old_dih_cos < cos_crease && !collinear_cap {
                 continue;
             }
 
@@ -1153,7 +1379,6 @@ fn flip_edges<F: Function + RenderHints + Clone>(
                 continue;
             };
 
-            let min_ang_before = ang0.min(ang1);
             let min_ang_after = ang0p.min(ang1p);
 
             let target_val = |vid: u32| -> i32 {
@@ -1186,9 +1411,12 @@ fn flip_edges<F: Function + RenderHints + Clone>(
                     || (dev_after == dev_before
                         && min_ang_after > min_ang_before + deg2)
             } else {
+                let severe_sliver = min_ang_before < 10.0_f64.to_radians()
+                    && min_ang_after > min_ang_before + 5.0_f64.to_radians();
+                let max_dev_inc = if severe_sliver { 4 } else { 2 };
                 min_ang_before < deg25
                     && min_ang_after > min_ang_before + deg3
-                    && dev_after <= dev_before + 2
+                    && dev_after <= dev_before + max_dev_inc
             };
             if !want_flip {
                 continue;
@@ -1196,26 +1424,39 @@ fn flip_edges<F: Function + RenderHints + Clone>(
 
             // Normal deviation guard (slightly more permissive for skinny
             // triangle rescue flips when min_angle improves substantially).
-            let Some(n_avg) = normalize3(add3(n0, n1)) else {
-                continue;
-            };
-            let avg_cos_lim = if mode == 1 && min_ang_before < 15.0_f64.to_radians() {
-                35.0_f64.to_radians().cos()
-            } else {
-                cos_25
-            };
-            if dot3(n0p, n_avg) < avg_cos_lim || dot3(n1p, n_avg) < avg_cos_lim
-            {
-                continue;
-            }
             let new_dih_cos = dot3(n0p, n1p);
-            let dih_lim = if mode == 1 && min_ang_before < 15.0_f64.to_radians() {
-                40.0_f64.to_radians().cos()
+            if collinear_cap {
+                let n_ref = if ang0 >= ang1 { n0 } else { n1 };
+                if dot3(n0p, n_ref) < cos_35
+                    || dot3(n1p, n_ref) < cos_35
+                    || new_dih_cos < cos_crease
+                {
+                    continue;
+                }
             } else {
-                cos_35
-            };
-            if new_dih_cos < dih_lim.min(old_dih_cos - 0.02) {
-                continue;
+                let Some(n_avg) = normalize3(add3(n0, n1)) else {
+                    continue;
+                };
+                let avg_cos_lim =
+                    if mode == 1 && min_ang_before < 15.0_f64.to_radians() {
+                        35.0_f64.to_radians().cos()
+                    } else {
+                        cos_25
+                    };
+                if dot3(n0p, n_avg) < avg_cos_lim
+                    || dot3(n1p, n_avg) < avg_cos_lim
+                {
+                    continue;
+                }
+                let dih_lim =
+                    if mode == 1 && min_ang_before < 15.0_f64.to_radians() {
+                        40.0_f64.to_radians().cos()
+                    } else {
+                        cos_35
+                    };
+                if new_dih_cos < dih_lim.min(old_dih_cos - 0.02) {
+                    continue;
+                }
             }
 
             // Implicit surface distance check at the new diagonal midpoint.
@@ -1363,7 +1604,12 @@ fn tangential_smooth<F: Function + RenderHints + Clone>(
                     continue;
                 }
 
-                for &lambda in &[0.75_f64, 0.35] {
+                let lambdas: &[f64] = if min_ang_before < 5.0_f64.to_radians() {
+                    &[0.75_f64, 0.35, 0.15, 0.08]
+                } else {
+                    &[0.75_f64, 0.35]
+                };
+                for &lambda in lambdas {
                     let p_tan = add3(pv, scale3(d_tan, lambda));
                     let Some(p_proj) =
                         oracle.project_to_surface(p_tan, max_surf_dist)
@@ -1384,7 +1630,6 @@ fn tangential_smooth<F: Function + RenderHints + Clone>(
                         oracle,
                         v,
                         p_new,
-                        false,
                         &star,
                         &star_old,
                         min_ang_before,
@@ -1478,7 +1723,6 @@ fn tangential_smooth<F: Function + RenderHints + Clone>(
                         oracle,
                         v,
                         p_new,
-                        true,
                         &star,
                         &star_old,
                         min_ang_before,
@@ -1505,7 +1749,6 @@ fn validate_and_commit_vertex_move<F: Function + RenderHints + Clone>(
     oracle: &mut ImplicitOracle<'_, F>,
     v: u32,
     p_new: [f32; 3],
-    is_crease_vert: bool,
     star: &[u32],
     star_old: &[(u32, [f64; 3], f64)],
     min_ang_before: f64,
@@ -1517,9 +1760,10 @@ fn validate_and_commit_vertex_move<F: Function + RenderHints + Clone>(
     cands.clear();
     cands_n.clear();
     let mut min_ang_after = std::f64::consts::PI;
-    let mut min_rot_cos = 1.0_f64;
+    let mut min_sliver_rot_cos = 1.0_f64;
+    let sliver_thresh = 5.0_f64.to_radians();
 
-    for &(ti, n_old, _) in star_old {
+    for &(ti, n_old, ang_old) in star_old {
         let t = state.tris[ti as usize];
         let na = if t[0] == v {
             p_new
@@ -1543,9 +1787,16 @@ fn validate_and_commit_vertex_move<F: Function + RenderHints + Clone>(
             return false;
         };
         let rot_cos = dot3(n_old, n_new);
-        min_rot_cos = min_rot_cos.min(rot_cos);
         if rot_cos < cos_normal_min {
-            return false;
+            // Near-collinear slivers (< 5°) have numerically noisy normals;
+            // allow larger rotation back onto the true CAD face when the
+            // vertex move strictly improves the worst incident angle (still
+            // gated by fold, analytical SDF alignment, and crossing guards).
+            if ang_old < sliver_thresh && rot_cos >= 0.25 {
+                min_sliver_rot_cos = min_sliver_rot_cos.min(rot_cos);
+            } else {
+                return false;
+            }
         }
         min_ang_after = min_ang_after.min(ang_new);
         let ct = CandidateTri::new(t, [na, nb, nc]);
@@ -1556,12 +1807,55 @@ fn validate_and_commit_vertex_move<F: Function + RenderHints + Clone>(
     if min_ang_after < min_ang_before.min(protect_angle) {
         return false;
     }
-
-    if state.creates_smooth_fold(cands_n, star, None, &[]) {
+    if min_sliver_rot_cos < cos_normal_min
+        && !(min_ang_before < sliver_thresh
+            && min_ang_after > min_ang_before + 2.0_f64.to_radians())
+    {
         return false;
     }
 
-    let _ = (is_crease_vert, min_rot_cos);
+    let mut fold_fail = state.creates_smooth_fold(cands_n, star, None, &[]);
+    if fold_fail && min_ang_before < sliver_thresh {
+        // When rescuing a < 5° sliver vertex whose star already borders an
+        // untagged > 95° sharp edge, don't freeze the vertex on that
+        // pre-existing acute edge; `creates_smooth_fold` still strictly
+        // enforces `acute_deg < 2` (zero isolated folds).
+        let mut extra_acute: Vec<(u32, u32)> = Vec::new();
+        for &(ti, n_old, _) in star_old {
+            let t = state.tris[ti as usize];
+            for k in 0..3 {
+                let a = t[k];
+                let b = t[(k + 1) % 3];
+                let Some(ot) = state.find_opposite_tri(b, a) else {
+                    continue;
+                };
+                if !state.tri_alive[ot as usize] {
+                    continue;
+                }
+                let ot_t = state.tris[ot as usize];
+                if let Some((n_opp, _, _, _)) = tri_metrics(
+                    state.verts[ot_t[0] as usize],
+                    state.verts[ot_t[1] as usize],
+                    state.verts[ot_t[2] as usize],
+                ) {
+                    if dot3(n_old, n_opp) < state.fold_cos {
+                        let ek = edge_key(a, b);
+                        if !extra_acute.contains(&ek) {
+                            extra_acute.push(ek);
+                        }
+                    }
+                }
+            }
+        }
+        if !extra_acute.is_empty() {
+            fold_fail =
+                state.creates_smooth_fold(cands_n, star, None, &extra_acute);
+        }
+    }
+    if fold_fail {
+        return false;
+    }
+
     if !state.check_candidates_sdf_aligned(oracle, cands_n, 1e-3) {
         return false;
     }

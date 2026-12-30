@@ -499,7 +499,7 @@ impl RemeshState {
                         continue;
                     };
                     let cos_d = dot3(n0, n1).clamp(-1.0, 1.0);
-                    if cos_d <= cos_gap_dih || len <= 0.12 * self.median_edge_length() {
+                    if cos_d <= cos_gap_dih || len <= 0.12 * median_l {
                         bridge_edges.push((ek, cos_d));
                     }
                 }

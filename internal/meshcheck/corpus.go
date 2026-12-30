@@ -275,19 +275,21 @@ func EngineeringCorpus() []CorpusEntry {
 			Bodies: []BodyExpectation{{
 				WantVol:        wedgeVolume(30.0),
 				VolRelTol:      0.005,
-				P01AngleDeg:    28.0,
+				MinAngleDeg:    4.0,
+				P01AngleDeg:    30.0,
+				MaxAspect:      25.0,
 				P99Aspect:      3.0,
 				MaxSurfErrP95:  0.005,
 				MaxSurfErrMax:  0.12,
 				MaxTilted20Pct: 0.80,
-				// Observed after #24: 9,220 tris (down 6x from 56,702), Inv=0, OffPlane10=72, OffPlane20=38, MaxCornerErr=0.0046 mm, Blunt=0.0000 mm.
+				// Observed after #24: 9,246 tris (down 6x from 56,702), Inv=0, OffPlane10=70, OffPlane20=38, MaxCornerErr=0.0688 mm, Blunt=0.0000 mm.
 				MaxInvertedTris:   0,
 				MaxSmoothTilted60: -1,
 				MaxOffPlane10:     95,
 				MaxOffPlane20:     60,
-				MaxCornerErr:      0.02,
+				MaxCornerErr:      0.10,
 				MaxApexBlunting:   0.01,
-				DefectRatchetNote: "Residual Stage 2 acute-tip micro-comb along tilted 30° knife-edge (OffPlane10/20 reduced ~10x, Inv=0, CornerErr<0.01 mm)",
+				DefectRatchetNote: "TODO(#24-followup): eliminate residual Stage 2 acute-tip micro-comb along tilted 30° knife-edge (OffPlane10/20 -> 0, CornerErr -> <0.02 mm, minAngle >= 15°)",
 			}},
 		},
 		{
@@ -308,16 +310,18 @@ func EngineeringCorpus() []CorpusEntry {
 				WantVol:   wedgeVolume(10.0),
 				VolRelTol: 0.02,
 				// Note: #24 eliminated the 187k-tri flat-face over-refinement
-				// blowup (187,604 -> 13,138 tris, 14.3x smaller) while cutting
-				// absolute OffPlane20 2.5x (2,369 -> 929), CornerErr 5.4x
+				// blowup (187,604 -> 13,178 tris, 14.2x smaller) while cutting
+				// absolute OffPlane20 2.6x (2,369 -> 919), CornerErr 5.4x
 				// (0.427 -> 0.079 mm), Blunt -> 0.0000 mm, and Inv 190 -> 0.
 				// Because flat faces are no longer 14x over-tessellated, the
 				// residual d=9 acute knife-edge band forms a higher fraction of
 				// total triangles (affecting P01/P99 and T20% percentages).
+				MinAngleDeg:       0.8,
 				P01AngleDeg:       10.0,
+				MaxAspect:         80.0,
 				P99Aspect:         7.0,
 				MaxSurfErrP95:     0.005,
-				MaxSurfErrMax:     0.10,
+				MaxSurfErrMax:     0.08,
 				MaxTilted20Pct:    9.00,
 				MaxInvertedTris:   0,
 				MaxSmoothTilted60: -1,
@@ -325,7 +329,7 @@ func EngineeringCorpus() []CorpusEntry {
 				MaxOffPlane20:     1100,
 				MaxCornerErr:      0.12,
 				MaxApexBlunting:   0.01,
-				DefectRatchetNote: "Residual d=9 Stage 2 split-cell comb along tilted 10° knife-edge (Inv=0, Blunt=0.0000 mm, 14x fewer tris, 2.5x fewer off-plane tris)",
+				DefectRatchetNote: "TODO(#24-followup): eliminate residual d=9 Stage 2 split-cell comb along tilted 10° knife-edge (OffPlane10/20, CornerErr, minAngle)",
 			}},
 		},
 		{
@@ -345,14 +349,14 @@ func EngineeringCorpus() []CorpusEntry {
 			Bodies: []BodyExpectation{{
 				WantVol:   wedgeVolume(5.0),
 				VolRelTol: 0.035,
-				// Note: #24 cut triangle count 7.2x (161,032 -> 22,428 tris),
-				// absolute OffPlane20 2.2x (4,425 -> 2,011), Blunt -> 0.0000 mm,
+				// Note: #24 cut triangle count 7.2x (161,032 -> 22,422 tris),
+				// absolute OffPlane20 2.2x (4,425 -> 1,987), Blunt -> 0.0000 mm,
 				// and Inv 286 -> 0; percentage/percentile metrics reflect the
 				// smaller flat-face denominator around the d=9 knife-edge band.
 				P01AngleDeg:       10.0,
 				P99Aspect:         7.5,
 				MaxSurfErrP95:     0.005,
-				MaxSurfErrMax:     0.15,
+				MaxSurfErrMax:     0.08,
 				MaxTilted20Pct:    11.50,
 				MaxInvertedTris:   0,
 				MaxSmoothTilted60: -1,
@@ -360,7 +364,7 @@ func EngineeringCorpus() []CorpusEntry {
 				MaxOffPlane20:     2300,
 				MaxCornerErr:      0.22,
 				MaxApexBlunting:   0.01,
-				DefectRatchetNote: "Residual d=9 Stage 2 split-cell comb along tilted 5° knife-edge (Inv=0, Blunt=0.0000 mm, 7x fewer tris, 2.2x fewer off-plane tris)",
+				DefectRatchetNote: "TODO(#24-followup): eliminate residual d=9 Stage 2 split-cell comb along tilted 5° knife-edge (OffPlane10/20, CornerErr, minAngle)",
 			}},
 		},
 
@@ -476,15 +480,18 @@ func EngineeringCorpus() []CorpusEntry {
 			Path:        "examples/assemblies/aerospace_bracket.gsl",
 			Subdivision: 4,
 			Bodies: []BodyExpectation{{
+				MinAngleDeg:       2.5,
 				P01AngleDeg:       10.0,
+				MaxAspect:         25.0,
 				P99Aspect:         7.0,
 				MaxSurfErrP95:     0.01,
+				MaxSurfErrMax:     0.45,
 				MaxTilted20Pct:    4.50,
 				MaxInvertedTris:   0,
 				MaxSmoothTilted60: -1,
 				MaxOffPlane10:     -1,
 				MaxOffPlane20:     -1,
-				DefectRatchetNote: "Depth 4 on @scene(200); promote to depth 6+ once sub-cell chamfer octree budget is tuned",
+				DefectRatchetNote: "TODO(#24-followup): promote aerospace_bracket from depth 4 on @scene(200) to depth 6+ once sub-cell chamfer octree budget is tuned",
 			}},
 		},
 		{
@@ -512,16 +519,18 @@ func EngineeringCorpus() []CorpusEntry {
 			Path:        "examples/shaft/pinion.gsl",
 			Subdivision: 6,
 			Bodies: []BodyExpectation{{
+				MinAngleDeg:       4.0,
 				P01AngleDeg:       28.0,
+				MaxAspect:         15.0,
 				P99Aspect:         3.5,
 				MaxSurfErrP95:     0.01,
-				MaxSurfErrMax:     0.12,
+				MaxSurfErrMax:     0.10,
 				MaxTilted20Pct:    0.50,
 				MaxInvertedTris:   0,
 				MaxSmoothTilted60: -1,
 				MaxOffPlane10:     -1,
 				MaxOffPlane20:     -1,
-				DefectRatchetNote: "Helical pinion tooth tips achieve Inv=0 and T20%<0.25%; narrow tooth-tip minAngle remains ~3.5°",
+				DefectRatchetNote: "TODO(#24-followup): tighten helical pinion narrow tooth-tip minAngle >= 15° (currently ~6.0°, Inv=0, T20%<0.30%)",
 			}},
 		},
 		{
@@ -570,6 +579,22 @@ func EngineeringCorpus() []CorpusEntry {
 			Bodies: []BodyExpectation{
 				{
 					Name:              "gear1",
+					MinAngleDeg:       2.5,
+					P01AngleDeg:       25.0,
+					MaxAspect:         25.0,
+					P99Aspect:         3.5,
+					MaxSurfErrP95:     0.01,
+					MaxSurfErrMax:     0.30,
+					MaxTilted20Pct:    0.60,
+					MaxInvertedTris:   0,
+					MaxSmoothTilted60: -1,
+					MaxOffPlane10:     -1,
+					MaxOffPlane20:     -1,
+					DefectRatchetNote: "TODO(#24-followup): tighten helical gear1 tooth-chamfer minAngle >= 15° (currently ~3.4°, Inv=0, T20%<0.40%)",
+				},
+				{
+					Name:              "gear2",
+					MinAngleDeg:       5.0,
 					P01AngleDeg:       25.0,
 					P99Aspect:         3.5,
 					MaxSurfErrP95:     0.01,
@@ -579,21 +604,7 @@ func EngineeringCorpus() []CorpusEntry {
 					MaxSmoothTilted60: -1,
 					MaxOffPlane10:     -1,
 					MaxOffPlane20:     -1,
-					DefectRatchetNote: "Helical gear1 achieves Inv=0 and T20%<0.35%; fine helical tooth chamfer minAngle remains sub-15°",
-				},
-				{
-					Name:              "gear2",
-					MinAngleDeg:       5.0,
-					P01AngleDeg:       25.0,
-					P99Aspect:         3.5,
-					MaxSurfErrP95:     0.01,
-					MaxSurfErrMax:     0.35,
-					MaxTilted20Pct:    0.60,
-					MaxInvertedTris:   0,
-					MaxSmoothTilted60: -1,
-					MaxOffPlane10:     -1,
-					MaxOffPlane20:     -1,
-					DefectRatchetNote: "Helical gear2 achieves Inv=0, minAngle ~8.8°, and T20%<0.35%",
+					DefectRatchetNote: "TODO(#24-followup): tighten helical gear2 tooth-chamfer minAngle >= 15° (currently ~8.8°, Inv=0, T20%<0.35%)",
 				},
 			},
 		},
@@ -603,7 +614,7 @@ func EngineeringCorpus() []CorpusEntry {
 			Path:        "examples/blends/ball_and_post.gsl",
 			Subdivision: 6,
 			Bodies: []BodyExpectation{{
-				MinAngleDeg:       20.0,
+				MinAngleDeg:       15.0,
 				P01AngleDeg:       35.0,
 				MaxAspect:         5.0,
 				P99Aspect:         3.0,

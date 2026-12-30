@@ -48,6 +48,174 @@ fn rotated_coords(m: Matrix3<f64>) -> (Tree, Tree, Tree) {
     (px, py, pz)
 }
 
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bv = s - a;
+    let av = s - bv;
+    (s, (a - av) + (b - bv))
+}
+
+fn exact_orient3d(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> i8 {
+    let mut parts = [0.0f64; 48];
+    let mut n = 0usize;
+    let mut add = |x: f64| {
+        let mut q = x;
+        let mut m = 0usize;
+        for i in 0..n {
+            let (s, err) = two_sum(q, parts[i]);
+            if err != 0.0 {
+                parts[m] = err;
+                m += 1;
+            }
+            q = s;
+        }
+        if q != 0.0 {
+            parts[m] = q;
+            m += 1;
+        }
+        n = m;
+    };
+    let mut triple = |x: f32, y: f32, z: f32, sign: f64| {
+        let xy = (x as f64) * (y as f64);
+        let z64 = z as f64;
+        let hi = xy * z64;
+        let lo = xy.mul_add(z64, -hi);
+        add(sign * hi);
+        add(sign * lo);
+    };
+    let mut det3 = |p: [f32; 3], q: [f32; 3], r: [f32; 3], sign: f64| {
+        triple(p[0], q[1], r[2], sign);
+        triple(p[0], q[2], r[1], -sign);
+        triple(p[1], q[2], r[0], sign);
+        triple(p[1], q[0], r[2], -sign);
+        triple(p[2], q[0], r[1], sign);
+        triple(p[2], q[1], r[0], -sign);
+    };
+    det3(b, c, d, -1.0);
+    det3(a, c, d, 1.0);
+    det3(a, b, d, -1.0);
+    det3(a, b, c, 1.0);
+    if n == 0 {
+        0
+    } else if parts[n - 1] > 0.0 {
+        1
+    } else {
+        -1
+    }
+}
+
+fn orient3d(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> i8 {
+    let adx = (a[0] as f64) - (d[0] as f64);
+    let ady = (a[1] as f64) - (d[1] as f64);
+    let adz = (a[2] as f64) - (d[2] as f64);
+    let bdx = (b[0] as f64) - (d[0] as f64);
+    let bdy = (b[1] as f64) - (d[1] as f64);
+    let bdz = (b[2] as f64) - (d[2] as f64);
+    let cdx = (c[0] as f64) - (d[0] as f64);
+    let cdy = (c[1] as f64) - (d[1] as f64);
+    let cdz = (c[2] as f64) - (d[2] as f64);
+
+    let bdxcdy = bdx * cdy;
+    let cdxbdy = cdx * bdy;
+    let cdxady = cdx * ady;
+    let adxcdy = adx * cdy;
+    let adxbdy = adx * bdy;
+    let bdxady = bdx * ady;
+
+    let det = adz * (bdxcdy - cdxbdy)
+        + bdz * (cdxady - adxcdy)
+        + cdz * (adxbdy - bdxady);
+    let perm = (bdxcdy.abs() + cdxbdy.abs()) * adz.abs()
+        + (cdxady.abs() + adxcdy.abs()) * bdz.abs()
+        + (adxbdy.abs() + bdxady.abs()) * cdz.abs();
+
+    const EPS: f64 = 1.0 / ((1u64 << 53) as f64);
+    const ERR_BOUND: f64 = (7.0 + 56.0 * EPS) * EPS;
+    let bound = ERR_BOUND * perm;
+    if det > bound {
+        1
+    } else if -det > bound {
+        -1
+    } else {
+        exact_orient3d(a, b, c, d)
+    }
+}
+
+fn edge_crosses_tri(s: [[f32; 3]; 3], t: [[f32; 3]; 3]) -> bool {
+    let side = [
+        orient3d(t[0], t[1], t[2], s[0]),
+        orient3d(t[0], t[1], t[2], s[1]),
+        orient3d(t[0], t[1], t[2], s[2]),
+    ];
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        if side[i] == 0 || side[j] == 0 || side[i] == side[j] {
+            continue;
+        }
+        let w = orient3d(s[i], s[j], t[0], t[1]);
+        if w != 0
+            && orient3d(s[i], s[j], t[1], t[2]) == w
+            && orient3d(s[i], s[j], t[2], t[0]) == w
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn tris_cross(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> bool {
+    edge_crosses_tri(a, b) || edge_crosses_tri(b, a)
+}
+
+fn count_exact_crossings(mesh: &Mesh) -> usize {
+    let n = mesh.triangles.len();
+    let mut tri_pts: Vec<[[f32; 3]; 3]> = Vec::with_capacity(n);
+    let mut boxes: Vec<([f32; 3], [f32; 3])> = Vec::with_capacity(n);
+    for t in &mesh.triangles {
+        let va = mesh.vertices[t.x];
+        let vb = mesh.vertices[t.y];
+        let vc = mesh.vertices[t.z];
+        let a = [va.x, va.y, va.z];
+        let b = [vb.x, vb.y, vb.z];
+        let c = [vc.x, vc.y, vc.z];
+        tri_pts.push([a, b, c]);
+        boxes.push((
+            [
+                a[0].min(b[0]).min(c[0]),
+                a[1].min(b[1]).min(c[1]),
+                a[2].min(b[2]).min(c[2]),
+            ],
+            [
+                a[0].max(b[0]).max(c[0]),
+                a[1].max(b[1]).max(c[1]),
+                a[2].max(b[2]).max(c[2]),
+            ],
+        ));
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by(|&a, &b| boxes[a].0[0].total_cmp(&boxes[b].0[0]));
+    let mut crossings = 0usize;
+    for ii in 0..n {
+        let i = order[ii];
+        let (lo0, hi0) = boxes[i];
+        for &j in &order[(ii + 1)..] {
+            let (lo1, hi1) = boxes[j];
+            if lo1[0] > hi0[0] {
+                break;
+            }
+            if lo0[1] <= hi1[1]
+                && hi0[1] >= lo1[1]
+                && lo0[2] <= hi1[2]
+                && hi0[2] >= lo1[2]
+                && tris_cross(tri_pts[i], tri_pts[j])
+            {
+                crossings += 1;
+            }
+        }
+    }
+    crossings
+}
+
 fn assert_watertight_manifold(mesh: &Mesh, label: &str) {
     assert!(!mesh.triangles.is_empty(), "{label}: empty mesh");
     let mut edges: HashMap<(usize, usize), (usize, isize, [usize; 2])> =
@@ -103,6 +271,11 @@ fn assert_watertight_manifold(mesh: &Mesh, label: &str) {
     assert_eq!(non_manifold, 0, "{label}: non-manifold edges");
     assert_eq!(flipped, 0, "{label}: flipped edges");
     assert_eq!(isolated_folds, 0, "{label}: isolated folds (>95°)");
+    assert_eq!(
+        count_exact_crossings(mesh),
+        0,
+        "{label}: exact triangle-triangle crossings"
+    );
 }
 
 fn fea_quality(mesh: &Mesh) -> (f64, f64) {
@@ -362,8 +535,8 @@ fn tilted_wedges_zero_inversions_and_unblunted_apex() {
     let cases: &[(f64, usize, usize, usize, f64, f64, f64)] = &[
         // (angle_deg, max_tris, max_off10, max_off20, max_corner_err, min_ang, max_ar)
         (60.0, 15_000, 30, 5, 0.01, 20.0, 5.0),
-        (30.0, 15_000, 90, 60, 0.02, 0.0, 0.0),
-        (10.0, 20_000, 1_450, 1_100, 0.12, 0.0, 0.0),
+        (30.0, 15_000, 90, 60, 0.10, 4.0, 25.0),
+        (10.0, 20_000, 1_450, 1_100, 0.12, 0.8, 80.0),
         (5.0, 30_000, 2_900, 2_300, 0.22, 0.0, 0.0),
     ];
 

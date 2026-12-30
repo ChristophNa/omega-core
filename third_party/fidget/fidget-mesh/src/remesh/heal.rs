@@ -134,6 +134,90 @@ fn audit_tri_alignment<F: Function + RenderHints + Clone>(
     out
 }
 
+/// Re-audits a small set of modified triangles in-place after a vertex snap or
+/// edge collapse so subsequent vertices/triangles in the same pass never read
+/// stale alignment, centroid, or normal metadata.
+fn refresh_tri_audits<F: Function + RenderHints + Clone>(
+    state: &RemeshState,
+    oracle: &mut ImplicitOracle<'_, F>,
+    info: &mut [Option<TriAudit>],
+    tri_ids: &[u32],
+) {
+    let mut ids: Vec<usize> = Vec::with_capacity(tri_ids.len());
+    let mut cents: Vec<[f64; 3]> = Vec::with_capacity(tri_ids.len());
+    let mut norms: Vec<[f64; 3]> = Vec::with_capacity(tri_ids.len());
+
+    for &ti_u32 in tri_ids {
+        let ti = ti_u32 as usize;
+        if ti >= info.len() {
+            continue;
+        }
+        info[ti] = None;
+        if !state.tri_alive[ti] {
+            continue;
+        }
+        let t = state.tris[ti];
+        let pa = state.verts[t[0] as usize];
+        let pb = state.verts[t[1] as usize];
+        let pc = state.verts[t[2] as usize];
+        let Some((n, _, _, _)) = tri_metrics(pa, pb, pc) else {
+            continue;
+        };
+        let a = to_f64_point(pa);
+        let b = to_f64_point(pb);
+        let c = to_f64_point(pc);
+        ids.push(ti);
+        cents.push([
+            (a[0] + b[0] + c[0]) / 3.0,
+            (a[1] + b[1] + c[1]) / 3.0,
+            (a[2] + b[2] + c[2]) / 3.0,
+        ]);
+        norms.push(n);
+    }
+
+    if ids.is_empty() {
+        return;
+    }
+    let grads = oracle.eval_grads_batch(&cents);
+    for (((ti, c), n), g_opt) in
+        ids.into_iter().zip(cents).zip(norms).zip(grads)
+    {
+        if let Some((fv, g)) = g_opt {
+            let gn = norm3(g);
+            if gn > 1e-6 && gn.is_finite() {
+                let ug = scale3(g, 1.0 / gn);
+                let align = dot3(n, ug);
+                let err = fv.abs() / gn;
+                info[ti] = Some(TriAudit {
+                    ug,
+                    cent: c,
+                    align,
+                    err,
+                });
+            }
+        }
+    }
+}
+
+/// Refreshes `info[ti]` for every alive triangle incident to vertex `v`.
+fn refresh_vertex_star_audits<F: Function + RenderHints + Clone>(
+    state: &RemeshState,
+    oracle: &mut ImplicitOracle<'_, F>,
+    info: &mut [Option<TriAudit>],
+    v: u32,
+) {
+    if !state.vert_alive[v as usize] {
+        return;
+    }
+    let mut star: Vec<u32> = Vec::with_capacity(24);
+    let mut c = state.vert_head[v as usize];
+    while c != NONE {
+        star.push(c / 3);
+        c = state.corner_next[c as usize];
+    }
+    refresh_tri_audits(state, oracle, info, &star);
+}
+
 /// Runs the crossing-guarded sharp-feature healing pre-pass:
 /// 1. Crease-aligning diagonal flips on off-plane pairs (H1)
 /// 2. Exact 3-plane chamfered-corner recovery (H2)
@@ -198,7 +282,7 @@ pub(crate) fn heal_sharp_features<F: Function + RenderHints + Clone>(
 /// because it previously bordered an off-plane bevel facet). Genuine folds fail
 /// the `dot(n, ∇f) >= 0.78` check and are never whitelisted; isolated-fold
 /// checks (`acute_deg >= 2`) remain strictly enforced on every edge.
-fn collect_verified_acute_creases<F: Function + RenderHints + Clone>(
+pub(crate) fn collect_verified_acute_creases<F: Function + RenderHints + Clone>(
     state: &RemeshState,
     oracle: &mut ImplicitOracle<'_, F>,
     cands_n: &[(CandidateTri, [f64; 3])],
@@ -516,7 +600,7 @@ fn heal_chamfered_corners<F: Function + RenderHints + Clone>(
     settings: &RemeshSettings,
     target_l: f64,
 ) -> Option<usize> {
-    let info = audit_tri_alignment(state, oracle);
+    let mut info = audit_tri_alignment(state, oracle);
     let cos_chamfer = 22.0_f64.to_radians().cos();
     let cos_good_face = 15.0_f64.to_radians().cos();
     let cos_sharp_pair = 35.0_f64.to_radians().cos();
@@ -643,6 +727,8 @@ fn heal_chamfered_corners<F: Function + RenderHints + Clone>(
                 kept_u = u;
                 third_w = w;
                 healed += 1;
+                info[ti] = None;
+                refresh_vertex_star_audits(state, oracle, &mut info, kept_u);
                 break;
             }
         }
@@ -658,6 +744,7 @@ fn heal_chamfered_corners<F: Function + RenderHints + Clone>(
                 true,
             ) {
                 healed += 1;
+                refresh_vertex_star_audits(state, oracle, &mut info, kept_u);
             }
         }
     }
@@ -676,7 +763,7 @@ fn project_off_plane_feature_vertices<F: Function + RenderHints + Clone>(
     settings: &RemeshSettings,
     target_l: f64,
 ) -> Option<usize> {
-    let info = audit_tri_alignment(state, oracle);
+    let mut info = audit_tri_alignment(state, oracle);
     let cos_off = 20.0_f64.to_radians().cos();
     let cos_good = 15.0_f64.to_radians().cos();
     let cos_same_plane = 22.0_f64.to_radians().cos();
@@ -961,8 +1048,11 @@ fn project_off_plane_feature_vertices<F: Function + RenderHints + Clone>(
         }
 
         // Line search `alpha in [1.0, 0.5]` toward `p_target`, accepting the
-        // first move that strictly improves alignment without creating
-        // collinear hairpin slivers, inversions, folds, or crossings.
+        // first move that strictly improves alignment without pulling off
+        // `f = 0` or creating collinear hairpin slivers, inversions, folds, or
+        // crossings.
+        let old_surf_err = oracle.surf_dist(pv).unwrap_or(0.0);
+        let max_half_err = old_surf_err.max((0.02 * probe_scale).max(1e-3));
         let ang_cap = if used_expanded_corner && min_align_before > 0.0 {
             12.0_f64.to_radians()
         } else {
@@ -970,6 +1060,13 @@ fn project_off_plane_feature_vertices<F: Function + RenderHints + Clone>(
         };
         for &alpha in &[1.0_f64, 0.5] {
             let p_cand64 = add3(pv, scale3(sub3(p_target, pv), alpha));
+            if alpha < 1.0
+                && !oracle
+                    .surf_dist(p_cand64)
+                    .is_some_and(|sd| sd <= max_half_err)
+            {
+                continue;
+            }
             let p_new = to_f32_point(p_cand64);
             if p_new == pv_f32 {
                 continue;
@@ -994,8 +1091,10 @@ fn project_off_plane_feature_vertices<F: Function + RenderHints + Clone>(
                     geom_ok = false;
                     break;
                 }
-                // Never snap `v` into a hairpin collinear triangle on top of an
-                // already-existing opposite crease edge `(a, b)`.
+                // Never snap `v` into a hairpin/collinear triangle on top of
+                // its opposite edge `(opp_a, opp_b)` (whether or not crease
+                // tags have already been refreshed) or onto a near-coincident
+                // neighbor vertex.
                 let (opp_a, opp_b) = if t[0] == v {
                     (t[1], t[2])
                 } else if t[1] == v {
@@ -1003,7 +1102,19 @@ fn project_off_plane_feature_vertices<F: Function + RenderHints + Clone>(
                 } else {
                     (t[0], t[1])
                 };
-                if state.is_crease(opp_a, opp_b) && ang_new < 12.0_f64.to_radians()
+                if (state.is_crease(opp_a, opp_b)
+                    && ang_new < 12.0_f64.to_radians())
+                    || (ang_new < 5.0_f64.to_radians() && ang_new < ang_old)
+                {
+                    geom_ok = false;
+                    break;
+                }
+                let p_new64 = to_f64_point(p_new);
+                let min_edge_floor = (1e-3 * target_l).max(1e-5);
+                if dist3(p_new64, to_f64_point(state.verts[opp_a as usize]))
+                    < min_edge_floor
+                    || dist3(p_new64, to_f64_point(state.verts[opp_b as usize]))
+                        < min_edge_floor
                 {
                     geom_ok = false;
                     break;
@@ -1084,7 +1195,8 @@ fn project_off_plane_feature_vertices<F: Function + RenderHints + Clone>(
                 continue;
             }
 
-            // Commit vertex snap!
+            // Commit vertex snap and refresh triangle audits in star(v) so
+            // subsequent queued vertices never compare against stale metrics.
             state.verts[v as usize] = p_new;
             state.vert_version[v as usize] =
                 state.vert_version[v as usize].wrapping_add(1);
@@ -1097,6 +1209,7 @@ fn project_off_plane_feature_vertices<F: Function + RenderHints + Clone>(
                 ]);
                 state.bvh.update_tri(ti, lo, hi);
             }
+            refresh_tri_audits(state, oracle, &mut info, &star);
             moved += 1;
             break;
         }
@@ -1388,7 +1501,14 @@ fn try_guarded_collapse<F: Function + RenderHints + Clone>(
             let Some((n_new, _, _, ang_new)) = tri_metrics(na, nb, nc) else {
                 return false;
             };
-            if !allow_corner_snap && ang_new < ang_cap.min(ang_old) {
+            // Always enforce a strict minimum-angle / non-collinearity floor
+            // so even corner/inversion collapses cannot produce 0° needles.
+            let min_ang_floor = if allow_corner_snap {
+                3.0_f64.to_radians()
+            } else {
+                ang_cap
+            };
+            if ang_new < min_ang_floor.min(ang_old) {
                 return false;
             }
             let ct = CandidateTri::new([nv0, nv1, nv2], [na, nb, nc]);
@@ -1496,7 +1616,7 @@ fn snap_detected_corners<F: Function + RenderHints + Clone>(
     settings: &RemeshSettings,
     target_l: f64,
 ) -> Option<usize> {
-    let info = audit_tri_alignment(state, oracle);
+    let mut info = audit_tri_alignment(state, oracle);
     let cos_good = 15.0_f64.to_radians().cos();
     let cos_same_plane = 22.0_f64.to_radians().cos();
     let cos_sharp_pair = 35.0_f64.to_radians().cos();
@@ -1704,6 +1824,7 @@ fn snap_detected_corners<F: Function + RenderHints + Clone>(
             ]);
             state.bvh.update_tri(ti, lo, hi);
         }
+        refresh_tri_audits(state, oracle, &mut info, &star);
         moved += 1;
     }
 
